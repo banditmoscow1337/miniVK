@@ -1,8 +1,9 @@
 //go:build linux
 
-package binding
+package window
 
 import (
+	"github.com/banditmoscow1337/minivk/internal/dynlib"
 	"fmt"
 	"net/url"
 	"runtime"
@@ -275,7 +276,7 @@ var (
 )
 
 func x11Atom(name string) uintptr {
-	b := CString(name)
+	b := dynlib.CString(name)
 	a := xInternAtom(x11Dpy, &b[0], 0)
 	runtime.KeepAlive(b)
 	return a
@@ -287,7 +288,7 @@ func x11Init() error {
 	}
 	var err error
 	if x11Lib == 0 {
-		x11Lib, err = loadLibrary([]string{"libX11.so.6", "libX11.so"})
+		x11Lib, err = dynlib.Load([]string{"libX11.so.6", "libX11.so"})
 		if err != nil {
 			return fmt.Errorf("load libX11: %w", err)
 		}
@@ -330,30 +331,30 @@ func x11Init() error {
 			{&xGrabPointer, "XGrabPointer"},
 			{&xUngrabPointer, "XUngrabPointer"},
 		} {
-			if err := bindLibrary(item.fn, x11Lib, item.name); err != nil {
+			if err := dynlib.BindSymbol(item.fn, x11Lib, item.name); err != nil {
 				return err
 			}
 		}
 	}
 
 	if xrandrLib == 0 {
-		if h, err := loadLibrary([]string{"libXrandr.so.2", "libXrandr.so"}); err == nil {
+		if h, err := dynlib.Load([]string{"libXrandr.so.2", "libXrandr.so"}); err == nil {
 			xrandrLib = h
-			_ = bindLibrary(&xrrGetScreenInfo, xrandrLib, "XRRGetScreenInfo")
-			_ = bindLibrary(&xrrFreeScreenConfigInfo, xrandrLib, "XRRFreeScreenConfigInfo")
-			_ = bindLibrary(&xrrConfigSizes, xrandrLib, "XRRConfigSizes")
-			_ = bindLibrary(&xrrConfigRates, xrandrLib, "XRRConfigRates")
-			_ = bindLibrary(&xrrConfigCurrentConfig, xrandrLib, "XRRConfigCurrentConfiguration")
-			_ = bindLibrary(&xrrConfigCurrentRate, xrandrLib, "XRRConfigCurrentRate")
-			_ = bindLibrary(&xrrSetScreenConfigAndRate, xrandrLib, "XRRSetScreenConfigAndRate")
+			_ = dynlib.BindSymbol(&xrrGetScreenInfo, xrandrLib, "XRRGetScreenInfo")
+			_ = dynlib.BindSymbol(&xrrFreeScreenConfigInfo, xrandrLib, "XRRFreeScreenConfigInfo")
+			_ = dynlib.BindSymbol(&xrrConfigSizes, xrandrLib, "XRRConfigSizes")
+			_ = dynlib.BindSymbol(&xrrConfigRates, xrandrLib, "XRRConfigRates")
+			_ = dynlib.BindSymbol(&xrrConfigCurrentConfig, xrandrLib, "XRRConfigCurrentConfiguration")
+			_ = dynlib.BindSymbol(&xrrConfigCurrentRate, xrandrLib, "XRRConfigCurrentRate")
+			_ = dynlib.BindSymbol(&xrrSetScreenConfigAndRate, xrandrLib, "XRRSetScreenConfigAndRate")
 		}
 	}
 
 	if xfixesLib == 0 {
-		if h, err := loadLibrary([]string{"libXfixes.so.3", "libXfixes.so"}); err == nil {
+		if h, err := dynlib.Load([]string{"libXfixes.so.3", "libXfixes.so"}); err == nil {
 			xfixesLib = h
-			_ = bindLibrary(&xfixesHideCursor, xfixesLib, "XFixesHideCursor")
-			_ = bindLibrary(&xfixesShowCursor, xfixesLib, "XFixesShowCursor")
+			_ = dynlib.BindSymbol(&xfixesHideCursor, xfixesLib, "XFixesHideCursor")
+			_ = dynlib.BindSymbol(&xfixesShowCursor, xfixesLib, "XFixesShowCursor")
 		}
 	}
 
@@ -392,9 +393,9 @@ func x11GetPrimaryMonitor() uintptr {
 	return 1
 }
 
-func x11GetVideoMode(monitor uintptr) GLFWvidmode {
+func x11GetVideoMode(monitor uintptr) VideoMode {
 	if x11Dpy == 0 {
-		return GLFWvidmode{Width: 1920, Height: 1080, RedBits: 8, GreenBits: 8, BlueBits: 8, RefreshRate: 60}
+		return VideoMode{Width: 1920, Height: 1080, RedBits: 8, GreenBits: 8, BlueBits: 8, RefreshRate: 60}
 	}
 	if xrrGetScreenInfo != nil && xrrConfigSizes != nil && xrrConfigCurrentConfig != nil {
 		cfg := xrrGetScreenInfo(x11Dpy, x11Root)
@@ -410,7 +411,7 @@ func x11GetVideoMode(monitor uintptr) GLFWvidmode {
 			}
 			if sizesPtr != nil && idx >= 0 && idx < int(nsizes) {
 				sizes := unsafe.Slice(sizesPtr, int(nsizes))
-				return GLFWvidmode{
+				return VideoMode{
 					Width:       sizes[idx].Width,
 					Height:      sizes[idx].Height,
 					RedBits:     8,
@@ -426,10 +427,10 @@ func x11GetVideoMode(monitor uintptr) GLFWvidmode {
 	if w <= 0 || h <= 0 {
 		w, h = 1920, 1080
 	}
-	return GLFWvidmode{Width: w, Height: h, RedBits: 8, GreenBits: 8, BlueBits: 8, RefreshRate: 60}
+	return VideoMode{Width: w, Height: h, RedBits: 8, GreenBits: 8, BlueBits: 8, RefreshRate: 60}
 }
 
-func x11GetVideoModes(monitor uintptr) []GLFWvidmode {
+func x11GetVideoModes(monitor uintptr) []VideoMode {
 	if x11Dpy != 0 && xrrGetScreenInfo != nil && xrrConfigSizes != nil && xrrConfigRates != nil {
 		cfg := xrrGetScreenInfo(x11Dpy, x11Root)
 		if cfg != 0 {
@@ -438,7 +439,7 @@ func x11GetVideoModes(monitor uintptr) []GLFWvidmode {
 			sizesPtr := xrrConfigSizes(cfg, &nsizes)
 			if sizesPtr != nil && nsizes > 0 {
 				sizes := unsafe.Slice(sizesPtr, int(nsizes))
-				var modes []GLFWvidmode
+				var modes []VideoMode
 				for i := 0; i < int(nsizes); i++ {
 					var nrates int32
 					ratesPtr := xrrConfigRates(cfg, int32(i), &nrates)
@@ -449,7 +450,7 @@ func x11GetVideoModes(monitor uintptr) []GLFWvidmode {
 							if rate <= 0 {
 								rate = 60
 							}
-							modes = append(modes, GLFWvidmode{
+							modes = append(modes, VideoMode{
 								Width:       sizes[i].Width,
 								Height:      sizes[i].Height,
 								RedBits:     8,
@@ -459,7 +460,7 @@ func x11GetVideoModes(monitor uintptr) []GLFWvidmode {
 							})
 						}
 					} else {
-						modes = append(modes, GLFWvidmode{
+						modes = append(modes, VideoMode{
 							Width:       sizes[i].Width,
 							Height:      sizes[i].Height,
 							RedBits:     8,
@@ -475,7 +476,7 @@ func x11GetVideoModes(monitor uintptr) []GLFWvidmode {
 			}
 		}
 	}
-	return []GLFWvidmode{x11GetVideoMode(monitor)}
+	return []VideoMode{x11GetVideoMode(monitor)}
 }
 
 func x11CreateWindow(w *Window, width, height int, title string, monitor uintptr) error {
@@ -505,7 +506,7 @@ func x11CreateWindow(w *Window, width, height int, title string, monitor uintptr
 	if xwin == 0 {
 		return fmt.Errorf("XCreateWindow failed")
 	}
-	cTitle := CString(title)
+	cTitle := dynlib.CString(title)
 	xStoreName(x11Dpy, xwin, &cTitle[0])
 	runtime.KeepAlive(cTitle)
 
@@ -551,8 +552,8 @@ func x11SetFullscreen(xwin uintptr, fullscreen bool) {
 
 func x11DestroyWindow(w *Window) {
 	if w != nil && w.platformHandle != 0 && x11Dpy != 0 {
-		if w.cursorMode == GLFW_CURSOR_DISABLED {
-			x11SetCursorMode(w, GLFW_CURSOR_NORMAL)
+		if w.cursorMode == CursorDisabled {
+			x11SetCursorMode(w, CursorNormal)
 		}
 		xDestroyWindow(x11Dpy, w.platformHandle)
 		xFlush(x11Dpy)
@@ -637,11 +638,11 @@ func x11GetWindowPos(w *Window) (int, int) {
 	return w.xpos, w.ypos
 }
 
-func x11SetCursorMode(w *Window, mode int) {
+func x11SetCursorMode(w *Window, mode CursorMode) {
 	if w == nil || w.platformHandle == 0 || x11Dpy == 0 {
 		return
 	}
-	if mode == GLFW_CURSOR_DISABLED {
+	if mode == CursorDisabled {
 		if xfixesHideCursor != nil {
 			xfixesHideCursor(x11Dpy, w.platformHandle)
 		}
@@ -676,7 +677,7 @@ func x11GetCursorPos(w *Window) (float64, float64) {
 	if w == nil {
 		return 0, 0
 	}
-	if w.cursorMode == GLFW_CURSOR_DISABLED || x11Dpy == 0 || w.platformHandle == 0 {
+	if w.cursorMode == CursorDisabled || x11Dpy == 0 || w.platformHandle == 0 {
 		return w.cursorX, w.cursorY
 	}
 	var root, child uintptr
@@ -689,128 +690,113 @@ func x11GetCursorPos(w *Window) (float64, float64) {
 	return w.cursorX, w.cursorY
 }
 
-func x11CreateWindowSurface(instance uintptr, w *Window, allocator uintptr, surface *uint64) (int32, error) {
-	if err := bindInstance(&VkCreateXlibSurfaceKHR, instance, "vkCreateXlibSurfaceKHR"); err != nil {
-		return VK_ERROR_INITIALIZATION_FAILED, err
-	}
-	info := VkXlibSurfaceCreateInfoKHR{
-		SType:  VK_STRUCTURE_TYPE_XLIB_SURFACE_CREATE_INFO_KHR,
-		Dpy:    x11Dpy,
-		Window: w.platformHandle,
-	}
-	res := VkCreateXlibSurfaceKHR(instance, &info, allocator, surface)
-	if res != VK_SUCCESS {
-		return res, fmt.Errorf("vkCreateXlibSurfaceKHR returned %d", res)
-	}
-	return VK_SUCCESS, nil
-}
 
-func x11Mods(state uint32) int {
-	mods := 0
+func x11Mods(state uint32) Mod {
+	var mods Mod
 	if (state & x11ShiftMask) != 0 {
-		mods |= GLFW_MOD_SHIFT
+		mods |= ModShift
 	}
 	if (state & x11ControlMask) != 0 {
-		mods |= GLFW_MOD_CONTROL
+		mods |= ModControl
 	}
 	if (state & x11Mod1Mask) != 0 {
-		mods |= GLFW_MOD_ALT
+		mods |= ModAlt
 	}
 	if (state & x11Mod4Mask) != 0 {
-		mods |= GLFW_MOD_SUPER
+		mods |= ModSuper
 	}
 	if (state & x11LockMask) != 0 {
-		mods |= GLFW_MOD_CAPS_LOCK
+		mods |= ModCapsLock
 	}
 	if (state & x11Mod2Mask) != 0 {
-		mods |= GLFW_MOD_NUM_LOCK
+		mods |= ModNumLock
 	}
 	return mods
 }
 
-func translateX11Keysym(sym uintptr) int {
+func translateX11Keysym(sym uintptr) Key {
 	if sym >= 'a' && sym <= 'z' {
-		return int(sym - 'a' + 'A')
+		return Key(sym - 'a' + 'A')
 	}
 	if sym >= 'A' && sym <= 'Z' {
-		return int(sym)
+		return Key(sym)
 	}
 	if sym >= '0' && sym <= '9' {
-		return int(sym)
+		return Key(sym)
 	}
 	switch sym {
 	case 0x0020:
-		return GLFW_KEY_SPACE
+		return KeySpace
 	case 0xff08:
-		return GLFW_KEY_BACKSPACE
+		return KeyBackspace
 	case 0xff09:
-		return GLFW_KEY_TAB
+		return KeyTab
 	case 0xff0d:
-		return GLFW_KEY_ENTER
+		return KeyEnter
 	case 0xff1b:
-		return GLFW_KEY_ESCAPE
+		return KeyEscape
 	case 0xff50:
-		return GLFW_KEY_HOME
+		return KeyHome
 	case 0xff51:
-		return GLFW_KEY_LEFT
+		return KeyLeft
 	case 0xff52:
-		return GLFW_KEY_UP
+		return KeyUp
 	case 0xff53:
-		return GLFW_KEY_RIGHT
+		return KeyRight
 	case 0xff54:
-		return GLFW_KEY_DOWN
+		return KeyDown
 	case 0xff55:
-		return GLFW_KEY_PAGE_UP
+		return KeyPageUp
 	case 0xff56:
-		return GLFW_KEY_PAGE_DOWN
+		return KeyPageDown
 	case 0xff57:
-		return GLFW_KEY_END
+		return KeyEnd
 	case 0xff63:
-		return GLFW_KEY_INSERT
+		return KeyInsert
 	case 0xffff:
-		return GLFW_KEY_DELETE
+		return KeyDelete
 	case 0xffbe:
-		return GLFW_KEY_F1
+		return KeyF1
 	case 0xffbf:
-		return GLFW_KEY_F2
+		return KeyF2
 	case 0xffc0:
-		return GLFW_KEY_F3
+		return KeyF3
 	case 0xffc1:
-		return GLFW_KEY_F4
+		return KeyF4
 	case 0xffc2:
-		return GLFW_KEY_F5
+		return KeyF5
 	case 0xffc3:
-		return GLFW_KEY_F6
+		return KeyF6
 	case 0xffc4:
-		return GLFW_KEY_F7
+		return KeyF7
 	case 0xffc5:
-		return GLFW_KEY_F8
+		return KeyF8
 	case 0xffc6:
-		return GLFW_KEY_F9
+		return KeyF9
 	case 0xffc7:
-		return GLFW_KEY_F10
+		return KeyF10
 	case 0xffc8:
-		return GLFW_KEY_F11
+		return KeyF11
 	case 0xffc9:
-		return GLFW_KEY_F12
+		return KeyF12
 	case 0xffe1:
-		return GLFW_KEY_LEFT_SHIFT
+		return KeyLeftShift
 	case 0xffe2:
-		return GLFW_KEY_RIGHT_SHIFT
+		return KeyRightShift
 	case 0xffe3:
-		return GLFW_KEY_LEFT_CONTROL
+		return KeyLeftControl
 	case 0xffe4:
-		return GLFW_KEY_RIGHT_CONTROL
+		return KeyRightControl
 	case 0xffe9:
-		return GLFW_KEY_LEFT_ALT
+		return KeyLeftAlt
 	case 0xffea:
-		return GLFW_KEY_RIGHT_ALT
+		return KeyRightAlt
 	case 0xffeb:
-		return GLFW_KEY_LEFT_SUPER
+		return KeyLeftSuper
 	case 0xffec:
-		return GLFW_KEY_RIGHT_SUPER
+		return KeyRightSuper
 	default:
-		return GLFW_KEY_UNKNOWN
+		return KeyUnknown
 	}
 }
 
@@ -848,9 +834,9 @@ func x11ProcessEvent(ev *xEvent) {
 		}
 		sym := xLookupKeysym(ke, 0)
 		key := translateX11Keysym(sym)
-		action := GLFW_PRESS
+		action := Press
 		if evType == x11KeyRelease {
-			action = GLFW_RELEASE
+			action = Release
 		}
 		w.dispatchKey(key, int(ke.Keycode), action, x11Mods(ke.State))
 		if evType == x11KeyPress {
@@ -870,17 +856,17 @@ func x11ProcessEvent(ev *xEvent) {
 			return
 		}
 		mods := x11Mods(be.State)
-		action := GLFW_PRESS
+		action := Press
 		if evType == x11ButtonRelease {
-			action = GLFW_RELEASE
+			action = Release
 		}
 		switch be.Button {
 		case 1:
-			w.dispatchMouseButton(GLFW_MOUSE_BUTTON_LEFT, action, mods)
+			w.dispatchMouseButton(MouseLeft, action, mods)
 		case 2:
-			w.dispatchMouseButton(GLFW_MOUSE_BUTTON_MIDDLE, action, mods)
+			w.dispatchMouseButton(MouseMiddle, action, mods)
 		case 3:
-			w.dispatchMouseButton(GLFW_MOUSE_BUTTON_RIGHT, action, mods)
+			w.dispatchMouseButton(MouseRight, action, mods)
 		case 4:
 			if evType == x11ButtonPress {
 				w.dispatchScroll(0, 1.0)
@@ -904,7 +890,7 @@ func x11ProcessEvent(ev *xEvent) {
 		if w == nil {
 			return
 		}
-		if w.cursorMode == GLFW_CURSOR_DISABLED {
+		if w.cursorMode == CursorDisabled {
 			cx := int32(w.width / 2)
 			cy := int32(w.height / 2)
 			if me.X == cx && me.Y == cy {

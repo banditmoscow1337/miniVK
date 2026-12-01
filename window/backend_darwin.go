@@ -1,10 +1,12 @@
 //go:build darwin
 
-package binding
+package window
 
 import (
 	"fmt"
 	"runtime"
+
+	"github.com/banditmoscow1337/minivk/internal/dynlib"
 
 	"github.com/ebitengine/purego"
 )
@@ -189,21 +191,21 @@ var (
 )
 
 func objcClass(name string) uintptr {
-	b := CString(name)
+	b := dynlib.CString(name)
 	id := objcGetClass(&b[0])
 	runtime.KeepAlive(b)
 	return id
 }
 
 func objcSel(name string) uintptr {
-	b := CString(name)
+	b := dynlib.CString(name)
 	s := selRegisterName(&b[0])
 	runtime.KeepAlive(b)
 	return s
 }
 
 func nsString(s string) uintptr {
-	b := CString(s)
+	b := dynlib.CString(s)
 	res := msgSendUTF8(clsNSString, selStringWithUTF8String, &b[0])
 	runtime.KeepAlive(b)
 	return res
@@ -220,13 +222,13 @@ func registerCustomCocoaClasses() {
 		return 0
 	})
 
-	boolTypes := CString("c@:")
-	voidEventTypes := CString("v@:@")
-	boolEventTypes := CString("c@:@")
+	boolTypes := dynlib.CString("c@:")
+	voidEventTypes := dynlib.CString("v@:@")
+	boolEventTypes := dynlib.CString("c@:@")
 
 	// Subclass NSWindow -> miniVKWindow so borderless fullscreen windows can become key/main
 	// and unhandled key events never trigger NSBeep().
-	winName := CString("miniVKWindow")
+	winName := dynlib.CString("miniVKWindow")
 	clsMiniVKWindow = objcAllocateClassPair(clsNSWindow, &winName[0], 0)
 	if clsMiniVKWindow != 0 {
 		classAddMethod(clsMiniVKWindow, objcSel("canBecomeKeyWindow"), impReturnYes, &boolTypes[0])
@@ -239,7 +241,7 @@ func registerCustomCocoaClasses() {
 	}
 
 	// Subclass NSView -> miniVKView so keyDown:/keyUp:/performKeyEquivalent: never call NSBeep().
-	viewName := CString("miniVKView")
+	viewName := dynlib.CString("miniVKView")
 	clsMiniVKView = objcAllocateClassPair(clsNSView, &viewName[0], 0)
 	if clsMiniVKView != 0 {
 		classAddMethod(clsMiniVKView, objcSel("acceptsFirstResponder"), impReturnYes, &boolTypes[0])
@@ -259,41 +261,41 @@ func registerCustomCocoaClasses() {
 	runtime.KeepAlive(viewName)
 }
 
-func platformInit() error {
+func platformInit(_ AppConfig) error {
 	runtime.LockOSThread()
 	if objcLib != 0 {
 		return nil
 	}
 	var err error
-	objcLib, err = openLibrary("/usr/lib/libobjc.A.dylib")
+	objcLib, err = dynlib.Open("/usr/lib/libobjc.A.dylib")
 	if err != nil {
 		return fmt.Errorf("load libobjc: %w", err)
 	}
-	appKitLib, err = openLibrary("/System/Library/Frameworks/AppKit.framework/AppKit")
+	appKitLib, err = dynlib.Open("/System/Library/Frameworks/AppKit.framework/AppKit")
 	if err != nil {
 		return fmt.Errorf("load AppKit: %w", err)
 	}
-	quartzCoreLib, err = openLibrary("/System/Library/Frameworks/QuartzCore.framework/QuartzCore")
+	quartzCoreLib, err = dynlib.Open("/System/Library/Frameworks/QuartzCore.framework/QuartzCore")
 	if err != nil {
 		return fmt.Errorf("load QuartzCore: %w", err)
 	}
-	coreGraphLib, err = openLibrary("/System/Library/Frameworks/CoreGraphics.framework/CoreGraphics")
+	coreGraphLib, err = dynlib.Open("/System/Library/Frameworks/CoreGraphics.framework/CoreGraphics")
 	if err != nil {
 		return fmt.Errorf("load CoreGraphics: %w", err)
 	}
-	foundationLib, _ = openLibrary("/System/Library/Frameworks/Foundation.framework/Foundation")
+	foundationLib, _ = dynlib.Open("/System/Library/Frameworks/Foundation.framework/Foundation")
 
-	if err = bindLibrary(&objcGetClass, objcLib, "objc_getClass"); err != nil {
+	if err = dynlib.BindSymbol(&objcGetClass, objcLib, "objc_getClass"); err != nil {
 		return err
 	}
-	if err = bindLibrary(&selRegisterName, objcLib, "sel_registerName"); err != nil {
+	if err = dynlib.BindSymbol(&selRegisterName, objcLib, "sel_registerName"); err != nil {
 		return err
 	}
-	_ = bindLibrary(&objcAllocateClassPair, objcLib, "objc_allocateClassPair")
-	_ = bindLibrary(&objcRegisterClassPair, objcLib, "objc_registerClassPair")
-	_ = bindLibrary(&classAddMethod, objcLib, "class_addMethod")
+	_ = dynlib.BindSymbol(&objcAllocateClassPair, objcLib, "objc_allocateClassPair")
+	_ = dynlib.BindSymbol(&objcRegisterClassPair, objcLib, "objc_registerClassPair")
+	_ = dynlib.BindSymbol(&classAddMethod, objcLib, "class_addMethod")
 
-	objcMsgSendPtr, err = lookupLibrary(objcLib, "objc_msgSend")
+	objcMsgSendPtr, err = dynlib.Lookup(objcLib, "objc_msgSend")
 	if err != nil {
 		return err
 	}
@@ -314,23 +316,23 @@ func platformInit() error {
 	purego.RegisterFunc(&msgSendUTF8, objcMsgSendPtr)
 	purego.RegisterFunc(&msgSendCStr, objcMsgSendPtr)
 
-	_ = bindLibrary(&cgMainDisplayID, coreGraphLib, "CGMainDisplayID")
-	_ = bindLibrary(&cgDisplayPixelsWide, coreGraphLib, "CGDisplayPixelsWide")
-	_ = bindLibrary(&cgDisplayPixelsHigh, coreGraphLib, "CGDisplayPixelsHigh")
-	_ = bindLibrary(&cgDisplayCopyDisplayMode, coreGraphLib, "CGDisplayCopyDisplayMode")
-	_ = bindLibrary(&cgDisplayCopyAllDisplayModes, coreGraphLib, "CGDisplayCopyAllDisplayModes")
-	_ = bindLibrary(&cgDisplaySetDisplayMode, coreGraphLib, "CGDisplaySetDisplayMode")
-	_ = bindLibrary(&cgDisplayModeGetWidth, coreGraphLib, "CGDisplayModeGetWidth")
-	_ = bindLibrary(&cgDisplayModeGetHeight, coreGraphLib, "CGDisplayModeGetHeight")
-	_ = bindLibrary(&cgDisplayModeGetRefreshRate, coreGraphLib, "CGDisplayModeGetRefreshRate")
-	_ = bindLibrary(&cgDisplayModeRelease, coreGraphLib, "CGDisplayModeRelease")
-	_ = bindLibrary(&cgShieldingWindowLevel, coreGraphLib, "CGShieldingWindowLevel")
-	_ = bindLibrary(&cgDisplayHideCursor, coreGraphLib, "CGDisplayHideCursor")
-	_ = bindLibrary(&cgDisplayShowCursor, coreGraphLib, "CGDisplayShowCursor")
-	_ = bindLibrary(&cgAssociateMouseAndMouseCursorPosition, coreGraphLib, "CGAssociateMouseAndMouseCursorPosition")
-	_ = bindLibrary(&cfArrayGetCount, coreGraphLib, "CFArrayGetCount")
-	_ = bindLibrary(&cfArrayGetValueAtIndex, coreGraphLib, "CFArrayGetValueAtIndex")
-	_ = bindLibrary(&cfRelease, coreGraphLib, "CFRelease")
+	_ = dynlib.BindSymbol(&cgMainDisplayID, coreGraphLib, "CGMainDisplayID")
+	_ = dynlib.BindSymbol(&cgDisplayPixelsWide, coreGraphLib, "CGDisplayPixelsWide")
+	_ = dynlib.BindSymbol(&cgDisplayPixelsHigh, coreGraphLib, "CGDisplayPixelsHigh")
+	_ = dynlib.BindSymbol(&cgDisplayCopyDisplayMode, coreGraphLib, "CGDisplayCopyDisplayMode")
+	_ = dynlib.BindSymbol(&cgDisplayCopyAllDisplayModes, coreGraphLib, "CGDisplayCopyAllDisplayModes")
+	_ = dynlib.BindSymbol(&cgDisplaySetDisplayMode, coreGraphLib, "CGDisplaySetDisplayMode")
+	_ = dynlib.BindSymbol(&cgDisplayModeGetWidth, coreGraphLib, "CGDisplayModeGetWidth")
+	_ = dynlib.BindSymbol(&cgDisplayModeGetHeight, coreGraphLib, "CGDisplayModeGetHeight")
+	_ = dynlib.BindSymbol(&cgDisplayModeGetRefreshRate, coreGraphLib, "CGDisplayModeGetRefreshRate")
+	_ = dynlib.BindSymbol(&cgDisplayModeRelease, coreGraphLib, "CGDisplayModeRelease")
+	_ = dynlib.BindSymbol(&cgShieldingWindowLevel, coreGraphLib, "CGShieldingWindowLevel")
+	_ = dynlib.BindSymbol(&cgDisplayHideCursor, coreGraphLib, "CGDisplayHideCursor")
+	_ = dynlib.BindSymbol(&cgDisplayShowCursor, coreGraphLib, "CGDisplayShowCursor")
+	_ = dynlib.BindSymbol(&cgAssociateMouseAndMouseCursorPosition, coreGraphLib, "CGAssociateMouseAndMouseCursorPosition")
+	_ = dynlib.BindSymbol(&cfArrayGetCount, coreGraphLib, "CFArrayGetCount")
+	_ = dynlib.BindSymbol(&cfArrayGetValueAtIndex, coreGraphLib, "CFArrayGetValueAtIndex")
+	_ = dynlib.BindSymbol(&cfRelease, coreGraphLib, "CFRelease")
 
 	clsNSApplication = objcClass("NSApplication")
 	clsNSWindow = objcClass("NSWindow")
@@ -441,9 +443,9 @@ func resolveDisplayID(monitor uintptr) uint32 {
 	return disp
 }
 
-func platformGetVideoMode(monitor uintptr) GLFWvidmode {
+func platformGetVideoMode(monitor uintptr) VideoMode {
 	if cgMainDisplayID == nil {
-		return GLFWvidmode{Width: 1920, Height: 1080, RedBits: 8, GreenBits: 8, BlueBits: 8, RefreshRate: 60}
+		return VideoMode{Width: 1920, Height: 1080, RedBits: 8, GreenBits: 8, BlueBits: 8, RefreshRate: 60}
 	}
 	disp := resolveDisplayID(monitor)
 	if cgDisplayCopyDisplayMode != nil {
@@ -457,7 +459,7 @@ func platformGetVideoMode(monitor uintptr) GLFWvidmode {
 			}
 			cgDisplayModeRelease(mode)
 			if w > 0 && h > 0 {
-				return GLFWvidmode{Width: w, Height: h, RedBits: 8, GreenBits: 8, BlueBits: 8, RefreshRate: r}
+				return VideoMode{Width: w, Height: h, RedBits: 8, GreenBits: 8, BlueBits: 8, RefreshRate: r}
 			}
 		}
 	}
@@ -466,21 +468,21 @@ func platformGetVideoMode(monitor uintptr) GLFWvidmode {
 	if w <= 0 || h <= 0 {
 		w, h = 1920, 1080
 	}
-	return GLFWvidmode{Width: w, Height: h, RedBits: 8, GreenBits: 8, BlueBits: 8, RefreshRate: 60}
+	return VideoMode{Width: w, Height: h, RedBits: 8, GreenBits: 8, BlueBits: 8, RefreshRate: 60}
 }
 
-func platformGetVideoModes(monitor uintptr) []GLFWvidmode {
+func platformGetVideoModes(monitor uintptr) []VideoMode {
 	if cgMainDisplayID == nil || cgDisplayCopyAllDisplayModes == nil {
-		return []GLFWvidmode{platformGetVideoMode(monitor)}
+		return []VideoMode{platformGetVideoMode(monitor)}
 	}
 	disp := resolveDisplayID(monitor)
 	arr := cgDisplayCopyAllDisplayModes(disp, 0)
 	if arr == 0 {
-		return []GLFWvidmode{platformGetVideoMode(monitor)}
+		return []VideoMode{platformGetVideoMode(monitor)}
 	}
 	defer cfRelease(arr)
 	n := cfArrayGetCount(arr)
-	var out []GLFWvidmode
+	var out []VideoMode
 	seen := make(map[[3]int32]bool)
 	for i := 0; i < n; i++ {
 		m := cfArrayGetValueAtIndex(arr, i)
@@ -499,7 +501,7 @@ func platformGetVideoModes(monitor uintptr) []GLFWvidmode {
 		k := [3]int32{w, h, r}
 		if !seen[k] {
 			seen[k] = true
-			out = append(out, GLFWvidmode{Width: w, Height: h, RedBits: 8, GreenBits: 8, BlueBits: 8, RefreshRate: r})
+			out = append(out, VideoMode{Width: w, Height: h, RedBits: 8, GreenBits: 8, BlueBits: 8, RefreshRate: r})
 		}
 	}
 	if len(out) == 0 {
@@ -751,12 +753,12 @@ func platformPollEvents() {
 	msgSend0(nsApp, selUpdateWindows)
 
 	// Detect real OS key-window transitions without overwriting manual focus state
-	glfwMu.RLock()
-	wins := make([]*Window, 0, len(glfwWindows))
-	for _, w := range glfwWindows {
+	stateMu.RLock()
+	wins := make([]*Window, 0, len(activeWindows))
+	for _, w := range activeWindows {
 		wins = append(wins, w)
 	}
-	glfwMu.RUnlock()
+	stateMu.RUnlock()
 	for _, w := range wins {
 		if w.platformHandle == 0 {
 			continue
@@ -833,12 +835,12 @@ func platformWindowFocused(w *Window) bool {
 	return w.focused
 }
 
-func platformSetCursorMode(w *Window, mode int) {
+func platformSetCursorMode(w *Window, mode CursorMode) {
 	if cgMainDisplayID == nil {
 		return
 	}
 	disp := cgMainDisplayID()
-	if mode == GLFW_CURSOR_DISABLED {
+	if mode == CursorDisabled {
 		cgAssociateMouseAndMouseCursorPosition(0)
 		cgDisplayHideCursor(disp)
 	} else {
@@ -854,153 +856,133 @@ func platformGetCursorPos(w *Window) (float64, float64) {
 	return w.cursorX, w.cursorY
 }
 
-func platformRequiredInstanceExtensions() []string {
+func platformActiveBackend() string { return "cocoa" }
+
+func platformRequiredVulkanExtensions() []string {
 	return []string{"VK_KHR_surface", "VK_EXT_metal_surface"}
 }
 
-func platformCreateWindowSurface(instance uintptr, w *Window, allocator uintptr, surface *uint64) (int32, error) {
-	if err := bindInstance(&VkCreateMetalSurfaceEXT, instance, "vkCreateMetalSurfaceEXT"); err == nil {
-		info := VkMetalSurfaceCreateInfoEXT{
-			SType:  VK_STRUCTURE_TYPE_METAL_SURFACE_CREATE_INFO_EXT,
-			PLayer: w.platformLayer,
-		}
-		res := VkCreateMetalSurfaceEXT(instance, &info, allocator, surface)
-		if res != VK_SUCCESS {
-			return res, fmt.Errorf("vkCreateMetalSurfaceEXT returned %d", res)
-		}
-		return VK_SUCCESS, nil
-	}
-	if err := bindInstance(&VkCreateMacOSSurfaceMVK, instance, "vkCreateMacOSSurfaceMVK"); err != nil {
-		return VK_ERROR_INITIALIZATION_FAILED, err
-	}
-	info := VkMacOSSurfaceCreateInfoMVK{
-		SType: VK_STRUCTURE_TYPE_MACOS_SURFACE_CREATE_INFO_MVK,
-		PView: w.platformSurface,
-	}
-	res := VkCreateMacOSSurfaceMVK(instance, &info, allocator, surface)
-	if res != VK_SUCCESS {
-		return res, fmt.Errorf("vkCreateMacOSSurfaceMVK returned %d", res)
-	}
-	return VK_SUCCESS, nil
+func platformVulkanSurfaceHandle(w *Window) (string, uintptr, uintptr, uintptr) {
+	return "metal", 0, w.platformSurface, w.platformLayer
 }
 
-func cocoaMods(flags uintptr) int {
-	mods := 0
+func cocoaMods(flags uintptr) Mod {
+	var mods Mod
 	if (flags & nsEventModifierFlagShift) != 0 {
-		mods |= GLFW_MOD_SHIFT
+		mods |= ModShift
 	}
 	if (flags & nsEventModifierFlagControl) != 0 {
-		mods |= GLFW_MOD_CONTROL
+		mods |= ModControl
 	}
 	if (flags & nsEventModifierFlagOption) != 0 {
-		mods |= GLFW_MOD_ALT
+		mods |= ModAlt
 	}
 	if (flags & nsEventModifierFlagCommand) != 0 {
-		mods |= GLFW_MOD_SUPER
+		mods |= ModSuper
 	}
 	if (flags & nsEventModifierFlagCapsLock) != 0 {
-		mods |= GLFW_MOD_CAPS_LOCK
+		mods |= ModCapsLock
 	}
 	return mods
 }
 
 // macKeyCodes maps Cocoa virtual key codes using GLFW's US ANSI key positions.
-var macKeyCodes = [...]int{
-	0x00: GLFW_KEY_A,
-	0x01: GLFW_KEY_S,
-	0x02: GLFW_KEY_D,
-	0x03: GLFW_KEY_F,
-	0x04: GLFW_KEY_H,
-	0x05: GLFW_KEY_G,
-	0x06: GLFW_KEY_Z,
-	0x07: GLFW_KEY_X,
-	0x08: GLFW_KEY_C,
-	0x09: GLFW_KEY_V,
-	0x0B: GLFW_KEY_B,
-	0x0C: GLFW_KEY_Q,
-	0x0D: GLFW_KEY_W,
-	0x0E: GLFW_KEY_E,
-	0x0F: GLFW_KEY_R,
-	0x10: GLFW_KEY_Y,
-	0x11: GLFW_KEY_T,
-	0x12: GLFW_KEY_1,
-	0x13: GLFW_KEY_2,
-	0x14: GLFW_KEY_3,
-	0x15: GLFW_KEY_4,
-	0x16: GLFW_KEY_6,
-	0x17: GLFW_KEY_5,
-	0x18: GLFW_KEY_EQUAL,
-	0x19: GLFW_KEY_9,
-	0x1A: GLFW_KEY_7,
-	0x1B: GLFW_KEY_MINUS,
-	0x1C: GLFW_KEY_8,
-	0x1D: GLFW_KEY_0,
-	0x1E: GLFW_KEY_RIGHT_BRACKET,
-	0x1F: GLFW_KEY_O,
-	0x20: GLFW_KEY_U,
-	0x21: GLFW_KEY_LEFT_BRACKET,
-	0x22: GLFW_KEY_I,
-	0x23: GLFW_KEY_P,
-	0x24: GLFW_KEY_ENTER,
-	0x25: GLFW_KEY_L,
-	0x26: GLFW_KEY_J,
-	0x27: GLFW_KEY_APOSTROPHE,
-	0x28: GLFW_KEY_K,
-	0x29: GLFW_KEY_SEMICOLON,
-	0x2A: GLFW_KEY_BACKSLASH,
-	0x2B: GLFW_KEY_COMMA,
-	0x2C: GLFW_KEY_SLASH,
-	0x2D: GLFW_KEY_N,
-	0x2E: GLFW_KEY_M,
-	0x2F: GLFW_KEY_PERIOD,
-	0x30: GLFW_KEY_TAB,
-	0x31: GLFW_KEY_SPACE,
-	0x32: GLFW_KEY_GRAVE_ACCENT,
-	0x33: GLFW_KEY_BACKSPACE,
-	0x35: GLFW_KEY_ESCAPE,
-	0x36: GLFW_KEY_RIGHT_SUPER,
-	0x37: GLFW_KEY_LEFT_SUPER,
-	0x38: GLFW_KEY_LEFT_SHIFT,
-	0x39: GLFW_KEY_CAPS_LOCK,
-	0x3A: GLFW_KEY_LEFT_ALT,
-	0x3B: GLFW_KEY_LEFT_CONTROL,
-	0x3C: GLFW_KEY_RIGHT_SHIFT,
-	0x3D: GLFW_KEY_RIGHT_ALT,
-	0x3E: GLFW_KEY_RIGHT_CONTROL,
-	0x47: GLFW_KEY_NUM_LOCK,
-	0x60: GLFW_KEY_F5,
-	0x61: GLFW_KEY_F6,
-	0x62: GLFW_KEY_F7,
-	0x63: GLFW_KEY_F3,
-	0x64: GLFW_KEY_F8,
-	0x65: GLFW_KEY_F9,
-	0x67: GLFW_KEY_F11,
-	0x69: GLFW_KEY_PRINT_SCREEN,
-	0x6D: GLFW_KEY_F10,
-	0x6E: GLFW_KEY_MENU,
-	0x6F: GLFW_KEY_F12,
-	0x72: GLFW_KEY_INSERT,
-	0x73: GLFW_KEY_HOME,
-	0x74: GLFW_KEY_PAGE_UP,
-	0x75: GLFW_KEY_DELETE,
-	0x76: GLFW_KEY_F4,
-	0x77: GLFW_KEY_END,
-	0x78: GLFW_KEY_F2,
-	0x79: GLFW_KEY_PAGE_DOWN,
-	0x7A: GLFW_KEY_F1,
-	0x7B: GLFW_KEY_LEFT,
-	0x7C: GLFW_KEY_RIGHT,
-	0x7D: GLFW_KEY_DOWN,
-	0x7E: GLFW_KEY_UP,
+var macKeyCodes = [...]Key{
+	0x00: KeyA,
+	0x01: KeyS,
+	0x02: KeyD,
+	0x03: KeyF,
+	0x04: KeyH,
+	0x05: KeyG,
+	0x06: KeyZ,
+	0x07: KeyX,
+	0x08: KeyC,
+	0x09: KeyV,
+	0x0B: KeyB,
+	0x0C: KeyQ,
+	0x0D: KeyW,
+	0x0E: KeyE,
+	0x0F: KeyR,
+	0x10: KeyY,
+	0x11: KeyT,
+	0x12: Key1,
+	0x13: Key2,
+	0x14: Key3,
+	0x15: Key4,
+	0x16: Key6,
+	0x17: Key5,
+	0x18: KeyEqual,
+	0x19: Key9,
+	0x1A: Key7,
+	0x1B: KeyMinus,
+	0x1C: Key8,
+	0x1D: Key0,
+	0x1E: KeyRightBracket,
+	0x1F: KeyO,
+	0x20: KeyU,
+	0x21: KeyLeftBracket,
+	0x22: KeyI,
+	0x23: KeyP,
+	0x24: KeyEnter,
+	0x25: KeyL,
+	0x26: KeyJ,
+	0x27: KeyApostrophe,
+	0x28: KeyK,
+	0x29: KeySemicolon,
+	0x2A: KeyBackslash,
+	0x2B: KeyComma,
+	0x2C: KeySlash,
+	0x2D: KeyN,
+	0x2E: KeyM,
+	0x2F: KeyPeriod,
+	0x30: KeyTab,
+	0x31: KeySpace,
+	0x32: KeyGraveAccent,
+	0x33: KeyBackspace,
+	0x35: KeyEscape,
+	0x36: KeyRightSuper,
+	0x37: KeyLeftSuper,
+	0x38: KeyLeftShift,
+	0x39: KeyCapsLock,
+	0x3A: KeyLeftAlt,
+	0x3B: KeyLeftControl,
+	0x3C: KeyRightShift,
+	0x3D: KeyRightAlt,
+	0x3E: KeyRightControl,
+	0x47: KeyNumLock,
+	0x60: KeyF5,
+	0x61: KeyF6,
+	0x62: KeyF7,
+	0x63: KeyF3,
+	0x64: KeyF8,
+	0x65: KeyF9,
+	0x67: KeyF11,
+	0x69: KeyPrintScreen,
+	0x6D: KeyF10,
+	0x6E: KeyMenu,
+	0x6F: KeyF12,
+	0x72: KeyInsert,
+	0x73: KeyHome,
+	0x74: KeyPageUp,
+	0x75: KeyDelete,
+	0x76: KeyF4,
+	0x77: KeyEnd,
+	0x78: KeyF2,
+	0x79: KeyPageDown,
+	0x7A: KeyF1,
+	0x7B: KeyLeft,
+	0x7C: KeyRight,
+	0x7D: KeyDown,
+	0x7E: KeyUp,
 }
 
-func translateMacKey(keyCode uint16) int {
+func translateMacKey(keyCode uint16) Key {
 	if int(keyCode) < len(macKeyCodes) {
 		if key := macKeyCodes[keyCode]; key != 0 {
 			return key
 		}
 	}
-	return GLFW_KEY_UNKNOWN
+	return KeyUnknown
 }
 
 func handleCocoaEvent(ev uintptr) uintptr {
@@ -1012,14 +994,14 @@ func handleCocoaEvent(ev uintptr) uintptr {
 	w := lookupWindow(nsWin)
 	if w == nil {
 		// Fallback to first active window if event has nil window (e.g. during borderless fullscreen)
-		glfwMu.RLock()
-		for _, win := range glfwWindows {
+		stateMu.RLock()
+		for _, win := range activeWindows {
 			if win.focused {
 				w = win
 				break
 			}
 		}
-		glfwMu.RUnlock()
+		stateMu.RUnlock()
 		if w == nil {
 			return evType
 		}
@@ -1029,30 +1011,30 @@ func handleCocoaEvent(ev uintptr) uintptr {
 	switch evType {
 	case nsEventTypeKeyDown:
 		kc := uint16(msgSend0(ev, selKeyCode))
-		w.dispatchKey(translateMacKey(kc), int(kc), GLFW_PRESS, mods)
+		w.dispatchKey(translateMacKey(kc), int(kc), Press, mods)
 		charsObj := msgSend0(ev, selCharacters)
 		if charsObj != 0 {
-			str := String(msgSendCStr(charsObj, selUTF8String))
+			str := dynlib.GoString(msgSendCStr(charsObj, selUTF8String))
 			for _, r := range str {
 				w.dispatchChar(r)
 			}
 		}
 	case nsEventTypeKeyUp:
 		kc := uint16(msgSend0(ev, selKeyCode))
-		w.dispatchKey(translateMacKey(kc), int(kc), GLFW_RELEASE, mods)
+		w.dispatchKey(translateMacKey(kc), int(kc), Release, mods)
 	case nsEventTypeFlagsChanged:
 		kc := uint16(msgSend0(ev, selKeyCode))
 		key := translateMacKey(kc)
-		if key != GLFW_KEY_UNKNOWN {
-			action := GLFW_RELEASE
+		if key != KeyUnknown {
+			action := Release
 			if rawFlags > darwinPrevMods {
-				action = GLFW_PRESS
+				action = Press
 			}
 			darwinPrevMods = rawFlags
 			w.dispatchKey(key, int(kc), action, mods)
 		}
 	case nsEventTypeMouseMoved, nsEventTypeLeftMouseDragged, nsEventTypeRightMouseDragged, nsEventTypeOtherMouseDragged:
-		if w.cursorMode == GLFW_CURSOR_DISABLED {
+		if w.cursorMode == CursorDisabled {
 			dx := msgSendFloat(ev, selDeltaX)
 			dy := msgSendFloat(ev, selDeltaY)
 			if dx != 0 || dy != 0 {
@@ -1063,17 +1045,17 @@ func handleCocoaEvent(ev uintptr) uintptr {
 			w.dispatchCursorPos(pt.X, float64(w.height)-pt.Y)
 		}
 	case nsEventTypeLeftMouseDown:
-		w.dispatchMouseButton(GLFW_MOUSE_BUTTON_LEFT, GLFW_PRESS, mods)
+		w.dispatchMouseButton(MouseLeft, Press, mods)
 	case nsEventTypeLeftMouseUp:
-		w.dispatchMouseButton(GLFW_MOUSE_BUTTON_LEFT, GLFW_RELEASE, mods)
+		w.dispatchMouseButton(MouseLeft, Release, mods)
 	case nsEventTypeRightMouseDown:
-		w.dispatchMouseButton(GLFW_MOUSE_BUTTON_RIGHT, GLFW_PRESS, mods)
+		w.dispatchMouseButton(MouseRight, Press, mods)
 	case nsEventTypeRightMouseUp:
-		w.dispatchMouseButton(GLFW_MOUSE_BUTTON_RIGHT, GLFW_RELEASE, mods)
+		w.dispatchMouseButton(MouseRight, Release, mods)
 	case nsEventTypeOtherMouseDown:
-		w.dispatchMouseButton(GLFW_MOUSE_BUTTON_MIDDLE, GLFW_PRESS, mods)
+		w.dispatchMouseButton(MouseMiddle, Press, mods)
 	case nsEventTypeOtherMouseUp:
-		w.dispatchMouseButton(GLFW_MOUSE_BUTTON_MIDDLE, GLFW_RELEASE, mods)
+		w.dispatchMouseButton(MouseMiddle, Release, mods)
 	case nsEventTypeScrollWheel:
 		dx := msgSendFloat(ev, selScrollingDeltaX)
 		dy := msgSendFloat(ev, selScrollingDeltaY)

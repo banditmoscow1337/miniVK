@@ -1,4 +1,4 @@
-package binding
+package vk
 
 // Vulkan 1.0 core ABI. Keep the complete limits/sparse structs: Vulkan writes
 // their entire storage when querying VkPhysicalDeviceProperties.

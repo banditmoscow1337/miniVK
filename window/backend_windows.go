@@ -1,6 +1,6 @@
 //go:build windows
 
-package binding
+package window
 
 import (
 	"fmt"
@@ -232,7 +232,7 @@ func utf16Ptr(s string) *uint16 {
 	return &u[0]
 }
 
-func platformInit() error {
+func platformInit(_ AppConfig) error {
 	if procSetProcessDPIAware.Find() == nil {
 		_, _, _ = procSetProcessDPIAware.Call()
 	}
@@ -273,18 +273,18 @@ func platformGetPrimaryMonitor() uintptr {
 	return 1
 }
 
-func platformGetVideoMode(monitor uintptr) GLFWvidmode {
+func platformGetVideoMode(monitor uintptr) VideoMode {
 	var dm devModeW
 	dm.DmSize = uint16(unsafe.Sizeof(dm))
 	ret, _, _ := procEnumDisplaySettingsW.Call(0, enumCurrentSettings, uintptr(unsafe.Pointer(&dm)))
 	if ret == 0 {
-		return GLFWvidmode{Width: 1920, Height: 1080, RedBits: 8, GreenBits: 8, BlueBits: 8, RefreshRate: 60}
+		return VideoMode{Width: 1920, Height: 1080, RedBits: 8, GreenBits: 8, BlueBits: 8, RefreshRate: 60}
 	}
 	rate := int32(dm.DmDisplayFrequency)
 	if rate <= 1 {
 		rate = 60
 	}
-	return GLFWvidmode{
+	return VideoMode{
 		Width:       int32(dm.DmPelsWidth),
 		Height:      int32(dm.DmPelsHeight),
 		RedBits:     8,
@@ -294,8 +294,8 @@ func platformGetVideoMode(monitor uintptr) GLFWvidmode {
 	}
 }
 
-func platformGetVideoModes(monitor uintptr) []GLFWvidmode {
-	var modes []GLFWvidmode
+func platformGetVideoModes(monitor uintptr) []VideoMode {
+	var modes []VideoMode
 	seen := make(map[[3]int32]bool)
 	for i := uint32(0); ; i++ {
 		var dm devModeW
@@ -314,7 +314,7 @@ func platformGetVideoModes(monitor uintptr) []GLFWvidmode {
 		key := [3]int32{int32(dm.DmPelsWidth), int32(dm.DmPelsHeight), rate}
 		if !seen[key] {
 			seen[key] = true
-			modes = append(modes, GLFWvidmode{
+			modes = append(modes, VideoMode{
 				Width:       key[0],
 				Height:      key[1],
 				RedBits:     8,
@@ -387,8 +387,8 @@ func platformCreateWindow(w *Window, width, height int, title string, monitor ui
 
 func platformDestroyWindow(w *Window) {
 	if w != nil && w.platformHandle != 0 {
-		if w.cursorMode == GLFW_CURSOR_DISABLED {
-			platformSetCursorMode(w, GLFW_CURSOR_NORMAL)
+		if w.cursorMode == CursorDisabled {
+			platformSetCursorMode(w, CursorNormal)
 		}
 		_, _, _ = procDestroyWindow.Call(w.platformHandle)
 		w.platformHandle = 0
@@ -496,11 +496,11 @@ func platformWindowFocused(w *Window) bool {
 	return w.focused
 }
 
-func platformSetCursorMode(w *Window, mode int) {
+func platformSetCursorMode(w *Window, mode CursorMode) {
 	if w == nil || w.platformHandle == 0 {
 		return
 	}
-	if mode == GLFW_CURSOR_DISABLED {
+	if mode == CursorDisabled {
 		_, _, _ = procShowCursor.Call(0)
 		var rc winRect
 		_, _, _ = procGetClientRect.Call(w.platformHandle, uintptr(unsafe.Pointer(&rc)))
@@ -535,7 +535,7 @@ func platformGetCursorPos(w *Window) (float64, float64) {
 	if w == nil {
 		return 0, 0
 	}
-	if w.cursorMode == GLFW_CURSOR_DISABLED || w.platformHandle == 0 {
+	if w.cursorMode == CursorDisabled || w.platformHandle == 0 {
 		return w.cursorX, w.cursorY
 	}
 	var pt winPoint
@@ -548,110 +548,100 @@ func platformGetCursorPos(w *Window) (float64, float64) {
 	return w.cursorX, w.cursorY
 }
 
-func platformRequiredInstanceExtensions() []string {
+func platformActiveBackend() string { return "win32" }
+
+func platformRequiredVulkanExtensions() []string {
 	return []string{"VK_KHR_surface", "VK_KHR_win32_surface"}
 }
 
-func platformCreateWindowSurface(instance uintptr, w *Window, allocator uintptr, surface *uint64) (int32, error) {
-	if err := bindInstance(&VkCreateWin32SurfaceKHR, instance, "vkCreateWin32SurfaceKHR"); err != nil {
-		return VK_ERROR_INITIALIZATION_FAILED, err
-	}
-	info := VkWin32SurfaceCreateInfoKHR{
-		SType:     VK_STRUCTURE_TYPE_WIN32_SURFACE_CREATE_INFO_KHR,
-		Hinstance: winHInstance,
-		Hwnd:      w.platformHandle,
-	}
-	res := VkCreateWin32SurfaceKHR(instance, &info, allocator, surface)
-	if res != VK_SUCCESS {
-		return res, fmt.Errorf("vkCreateWin32SurfaceKHR returned %d", res)
-	}
-	return VK_SUCCESS, nil
+func platformVulkanSurfaceHandle(w *Window) (string, uintptr, uintptr, uintptr) {
+	return "win32", winHInstance, w.platformHandle, 0
 }
 
-func winMods() int {
-	mods := 0
+func winMods() Mod {
+	var mods Mod
 	if s, _, _ := procGetKeyState.Call(vkShift); int16(s) < 0 {
-		mods |= GLFW_MOD_SHIFT
+		mods |= ModShift
 	}
 	if s, _, _ := procGetKeyState.Call(vkControl); int16(s) < 0 {
-		mods |= GLFW_MOD_CONTROL
+		mods |= ModControl
 	}
 	if s, _, _ := procGetKeyState.Call(vkMenu); int16(s) < 0 {
-		mods |= GLFW_MOD_ALT
+		mods |= ModAlt
 	}
 	if s1, _, _ := procGetKeyState.Call(vkLWin); int16(s1) < 0 {
-		mods |= GLFW_MOD_SUPER
+		mods |= ModSuper
 	} else if s2, _, _ := procGetKeyState.Call(vkRWin); int16(s2) < 0 {
-		mods |= GLFW_MOD_SUPER
+		mods |= ModSuper
 	}
 	if s, _, _ := procGetKeyState.Call(vkCapital); (s & 1) != 0 {
-		mods |= GLFW_MOD_CAPS_LOCK
+		mods |= ModCapsLock
 	}
 	if s, _, _ := procGetKeyState.Call(vkNumLock); (s & 1) != 0 {
-		mods |= GLFW_MOD_NUM_LOCK
+		mods |= ModNumLock
 	}
 	return mods
 }
 
-func translateWinKey(vk uintptr) int {
+func translateWinKey(vk uintptr) Key {
 	if vk >= 'A' && vk <= 'Z' {
-		return int(vk)
+		return Key(vk)
 	}
 	if vk >= '0' && vk <= '9' {
-		return int(vk)
+		return Key(vk)
 	}
 	if vk >= 0x70 && vk <= 0x7B { // VK_F1..VK_F12
-		return GLFW_KEY_F1 + int(vk-0x70)
+		return KeyF1 + Key(vk-0x70)
 	}
 	switch vk {
 	case 0x20:
-		return GLFW_KEY_SPACE
+		return KeySpace
 	case 0x08:
-		return GLFW_KEY_BACKSPACE
+		return KeyBackspace
 	case 0x09:
-		return GLFW_KEY_TAB
+		return KeyTab
 	case 0x0D:
-		return GLFW_KEY_ENTER
+		return KeyEnter
 	case 0x1B:
-		return GLFW_KEY_ESCAPE
+		return KeyEscape
 	case 0x21:
-		return GLFW_KEY_PAGE_UP
+		return KeyPageUp
 	case 0x22:
-		return GLFW_KEY_PAGE_DOWN
+		return KeyPageDown
 	case 0x23:
-		return GLFW_KEY_END
+		return KeyEnd
 	case 0x24:
-		return GLFW_KEY_HOME
+		return KeyHome
 	case 0x25:
-		return GLFW_KEY_LEFT
+		return KeyLeft
 	case 0x26:
-		return GLFW_KEY_UP
+		return KeyUp
 	case 0x27:
-		return GLFW_KEY_RIGHT
+		return KeyRight
 	case 0x28:
-		return GLFW_KEY_DOWN
+		return KeyDown
 	case 0x2D:
-		return GLFW_KEY_INSERT
+		return KeyInsert
 	case 0x2E:
-		return GLFW_KEY_DELETE
+		return KeyDelete
 	case 0x10, 0xA0:
-		return GLFW_KEY_LEFT_SHIFT
+		return KeyLeftShift
 	case 0xA1:
-		return GLFW_KEY_RIGHT_SHIFT
+		return KeyRightShift
 	case 0x11, 0xA2:
-		return GLFW_KEY_LEFT_CONTROL
+		return KeyLeftControl
 	case 0xA3:
-		return GLFW_KEY_RIGHT_CONTROL
+		return KeyRightControl
 	case 0x12, 0xA4:
-		return GLFW_KEY_LEFT_ALT
+		return KeyLeftAlt
 	case 0xA5:
-		return GLFW_KEY_RIGHT_ALT
+		return KeyRightAlt
 	case 0x5B:
-		return GLFW_KEY_LEFT_SUPER
+		return KeyLeftSuper
 	case 0x5C:
-		return GLFW_KEY_RIGHT_SUPER
+		return KeyRightSuper
 	default:
-		return GLFW_KEY_UNKNOWN
+		return KeyUnknown
 	}
 }
 
@@ -685,28 +675,28 @@ func winWndProc(hwnd, msg, wParam, lParam uintptr) uintptr {
 		return 0
 	case wmKeyDown, wmSysKeyDown:
 		scancode := int((lParam >> 16) & 0x1FF)
-		action := GLFW_PRESS
+		action := Press
 		if (lParam & (1 << 30)) != 0 {
-			action = GLFW_REPEAT
+			action = Repeat
 		}
 		w.dispatchKey(translateWinKey(wParam), scancode, action, winMods())
 		return 0
 	case wmKeyUp, wmSysKeyUp:
 		scancode := int((lParam >> 16) & 0x1FF)
-		w.dispatchKey(translateWinKey(wParam), scancode, GLFW_RELEASE, winMods())
+		w.dispatchKey(translateWinKey(wParam), scancode, Release, winMods())
 		return 0
 	case wmChar:
 		w.dispatchChar(rune(wParam))
 		return 0
 	case wmMouseMove:
-		if w.cursorMode != GLFW_CURSOR_DISABLED {
+		if w.cursorMode != CursorDisabled {
 			x := float64(int16(uint16(lParam & 0xFFFF)))
 			y := float64(int16(uint16((lParam >> 16) & 0xFFFF)))
 			w.dispatchCursorPos(x, y)
 		}
 		return 0
 	case wmInput:
-		if w.cursorMode == GLFW_CURSOR_DISABLED {
+		if w.cursorMode == CursorDisabled {
 			var raw rawInput
 			size := uint32(unsafe.Sizeof(raw))
 			ret, _, _ := procGetRawInputData.Call(
@@ -726,22 +716,22 @@ func winWndProc(hwnd, msg, wParam, lParam uintptr) uintptr {
 		}
 		return 0
 	case wmLButtonDown:
-		w.dispatchMouseButton(GLFW_MOUSE_BUTTON_LEFT, GLFW_PRESS, winMods())
+		w.dispatchMouseButton(MouseLeft, Press, winMods())
 		return 0
 	case wmLButtonUp:
-		w.dispatchMouseButton(GLFW_MOUSE_BUTTON_LEFT, GLFW_RELEASE, winMods())
+		w.dispatchMouseButton(MouseLeft, Release, winMods())
 		return 0
 	case wmRButtonDown:
-		w.dispatchMouseButton(GLFW_MOUSE_BUTTON_RIGHT, GLFW_PRESS, winMods())
+		w.dispatchMouseButton(MouseRight, Press, winMods())
 		return 0
 	case wmRButtonUp:
-		w.dispatchMouseButton(GLFW_MOUSE_BUTTON_RIGHT, GLFW_RELEASE, winMods())
+		w.dispatchMouseButton(MouseRight, Release, winMods())
 		return 0
 	case wmMButtonDown:
-		w.dispatchMouseButton(GLFW_MOUSE_BUTTON_MIDDLE, GLFW_PRESS, winMods())
+		w.dispatchMouseButton(MouseMiddle, Press, winMods())
 		return 0
 	case wmMButtonUp:
-		w.dispatchMouseButton(GLFW_MOUSE_BUTTON_MIDDLE, GLFW_RELEASE, winMods())
+		w.dispatchMouseButton(MouseMiddle, Release, winMods())
 		return 0
 	case wmMouseWheel:
 		delta := float64(int16(uint16((wParam>>16)&0xFFFF))) / 120.0

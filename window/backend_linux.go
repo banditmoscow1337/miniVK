@@ -1,6 +1,6 @@
 //go:build linux
 
-package binding
+package window
 
 import (
 	"fmt"
@@ -20,27 +20,22 @@ const (
 	linuxBackendHeadless
 )
 
-var (
-	requestedLinuxBackend = linuxBackendAuto
-	activeLinuxBackend    = linuxBackendAuto
-)
+var activeLinuxBackend = linuxBackendAuto
 
-// SetLinuxBackend explicitly selects the Linux display backend ("x11", "wayland", "headless", or "auto").
-func SetLinuxBackend(name string) {
+func parseLinuxBackend(name string) linuxBackendType {
 	switch strings.ToLower(strings.TrimSpace(name)) {
 	case "x11", "xlib":
-		requestedLinuxBackend = linuxBackendX11
+		return linuxBackendX11
 	case "wayland", "wl":
-		requestedLinuxBackend = linuxBackendWayland
+		return linuxBackendWayland
 	case "headless", "dummy", "mock":
-		requestedLinuxBackend = linuxBackendHeadless
+		return linuxBackendHeadless
 	default:
-		requestedLinuxBackend = linuxBackendAuto
+		return linuxBackendAuto
 	}
 }
 
-// ActiveLinuxBackend returns the currently active Linux backend ("x11", "wayland", "headless", or "none").
-func ActiveLinuxBackend() string {
+func platformActiveBackend() string {
 	switch activeLinuxBackend {
 	case linuxBackendX11:
 		return "x11"
@@ -53,17 +48,10 @@ func ActiveLinuxBackend() string {
 	}
 }
 
-func platformInit() error {
-	pref := requestedLinuxBackend
+func platformInit(cfg AppConfig) error {
+	pref := parseLinuxBackend(string(cfg.LinuxBackend))
 	if pref == linuxBackendAuto {
-		switch strings.ToLower(strings.TrimSpace(os.Getenv("DER_ATOM_BACKEND"))) {
-		case "x11", "xlib":
-			pref = linuxBackendX11
-		case "wayland", "wl":
-			pref = linuxBackendWayland
-		case "headless", "dummy":
-			pref = linuxBackendHeadless
-		}
+		pref = parseLinuxBackend(os.Getenv("MINIVK_BACKEND"))
 	}
 
 	switch pref {
@@ -130,25 +118,25 @@ func platformGetPrimaryMonitor() uintptr {
 	}
 }
 
-func platformGetVideoMode(monitor uintptr) GLFWvidmode {
+func platformGetVideoMode(monitor uintptr) VideoMode {
 	switch activeLinuxBackend {
 	case linuxBackendX11:
 		return x11GetVideoMode(monitor)
 	case linuxBackendWayland:
 		return waylandGetVideoMode(monitor)
 	default:
-		return GLFWvidmode{Width: 1920, Height: 1080, RedBits: 8, GreenBits: 8, BlueBits: 8, RefreshRate: 60}
+		return VideoMode{Width: 1920, Height: 1080, RedBits: 8, GreenBits: 8, BlueBits: 8, RefreshRate: 60}
 	}
 }
 
-func platformGetVideoModes(monitor uintptr) []GLFWvidmode {
+func platformGetVideoModes(monitor uintptr) []VideoMode {
 	switch activeLinuxBackend {
 	case linuxBackendX11:
 		return x11GetVideoModes(monitor)
 	case linuxBackendWayland:
 		return waylandGetVideoModes(monitor)
 	default:
-		return []GLFWvidmode{
+		return []VideoMode{
 			{Width: 1280, Height: 720, RedBits: 8, GreenBits: 8, BlueBits: 8, RefreshRate: 60},
 			{Width: 1920, Height: 1080, RedBits: 8, GreenBits: 8, BlueBits: 8, RefreshRate: 60},
 		}
@@ -259,7 +247,7 @@ func platformWindowFocused(w *Window) bool {
 	return w.focused
 }
 
-func platformSetCursorMode(w *Window, mode int) {
+func platformSetCursorMode(w *Window, mode CursorMode) {
 	switch activeLinuxBackend {
 	case linuxBackendX11:
 		x11SetCursorMode(w, mode)
@@ -279,7 +267,7 @@ func platformGetCursorPos(w *Window) (float64, float64) {
 	}
 }
 
-func platformRequiredInstanceExtensions() []string {
+func platformRequiredVulkanExtensions() []string {
 	switch activeLinuxBackend {
 	case linuxBackendWayland:
 		return []string{"VK_KHR_surface", "VK_KHR_wayland_surface"}
@@ -293,14 +281,14 @@ func platformRequiredInstanceExtensions() []string {
 	}
 }
 
-func platformCreateWindowSurface(instance uintptr, w *Window, allocator uintptr, surface *uint64) (int32, error) {
+func platformVulkanSurfaceHandle(w *Window) (string, uintptr, uintptr, uintptr) {
 	switch activeLinuxBackend {
 	case linuxBackendWayland:
-		return waylandCreateWindowSurface(instance, w, allocator, surface)
+		return "wayland", wlDisplay, w.platformSurface, 0
 	case linuxBackendX11:
-		return x11CreateWindowSurface(instance, w, allocator, surface)
+		return "xlib", x11Dpy, w.platformHandle, 0
 	default:
-		return VK_ERROR_INITIALIZATION_FAILED, fmt.Errorf("no active X11 or Wayland display surface")
+		return "", 0, 0, 0
 	}
 }
 

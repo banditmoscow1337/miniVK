@@ -1,6 +1,6 @@
 //go:build linux
 
-package binding
+package window
 
 import (
 	"fmt"
@@ -10,6 +10,8 @@ import (
 	"sync"
 	"syscall"
 	"unsafe"
+
+	"github.com/banditmoscow1337/minivk/internal/dynlib"
 
 	"github.com/ebitengine/purego"
 )
@@ -166,10 +168,10 @@ var (
 	wlActivePointerWin   *Window
 	wlActiveKeyboardWin  *Window
 	wlActiveDataOffer    uintptr
-	wlModes              []GLFWvidmode
-	wlCurrentMode        = GLFWvidmode{Width: 1920, Height: 1080, RedBits: 8, GreenBits: 8, BlueBits: 8, RefreshRate: 60}
+	wlModes              []VideoMode
+	wlCurrentMode        = VideoMode{Width: 1920, Height: 1080, RedBits: 8, GreenBits: 8, BlueBits: 8, RefreshRate: 60}
 	wlOutputScale        = 1
-	wlModState           int
+	wlModState           Mod
 )
 
 const (
@@ -188,7 +190,7 @@ const (
 )
 
 func cStrStatic(s string) *byte {
-	b := CString(s)
+	b := dynlib.CString(s)
 	wlStaticStrings = append(wlStaticStrings, b)
 	return &b[0]
 }
@@ -367,7 +369,7 @@ func waylandInit() error {
 	}
 	var err error
 	if waylandLib == 0 {
-		waylandLib, err = loadLibrary([]string{"libwayland-client.so.0", "libwayland-client.so"})
+		waylandLib, err = dynlib.Load([]string{"libwayland-client.so.0", "libwayland-client.so"})
 		if err != nil {
 			return fmt.Errorf("load libwayland-client: %w", err)
 		}
@@ -387,20 +389,20 @@ func waylandInit() error {
 			{&wlProxyDestroy, "wl_proxy_destroy"},
 			{&wlProxyGetVersion, "wl_proxy_get_version"},
 		} {
-			if err := bindLibrary(item.fn, waylandLib, item.name); err != nil {
+			if err := dynlib.BindSymbol(item.fn, waylandLib, item.name); err != nil {
 				return err
 			}
 		}
-		wlRegistryInterface, _ = lookupLibrary(waylandLib, "wl_registry_interface")
-		wlCompositorInterface, _ = lookupLibrary(waylandLib, "wl_compositor_interface")
-		wlSurfaceInterface, _ = lookupLibrary(waylandLib, "wl_surface_interface")
-		wlSeatInterface, _ = lookupLibrary(waylandLib, "wl_seat_interface")
-		wlPointerInterface, _ = lookupLibrary(waylandLib, "wl_pointer_interface")
-		wlKeyboardInterface, _ = lookupLibrary(waylandLib, "wl_keyboard_interface")
-		wlOutputInterface, _ = lookupLibrary(waylandLib, "wl_output_interface")
-		wlDataDeviceManagerInterface, _ = lookupLibrary(waylandLib, "wl_data_device_manager_interface")
-		wlDataDeviceInterface, _ = lookupLibrary(waylandLib, "wl_data_device_interface")
-		wlDataOfferInterface, _ = lookupLibrary(waylandLib, "wl_data_offer_interface")
+		wlRegistryInterface, _ = dynlib.Lookup(waylandLib, "wl_registry_interface")
+		wlCompositorInterface, _ = dynlib.Lookup(waylandLib, "wl_compositor_interface")
+		wlSurfaceInterface, _ = dynlib.Lookup(waylandLib, "wl_surface_interface")
+		wlSeatInterface, _ = dynlib.Lookup(waylandLib, "wl_seat_interface")
+		wlPointerInterface, _ = dynlib.Lookup(waylandLib, "wl_pointer_interface")
+		wlKeyboardInterface, _ = dynlib.Lookup(waylandLib, "wl_keyboard_interface")
+		wlOutputInterface, _ = dynlib.Lookup(waylandLib, "wl_output_interface")
+		wlDataDeviceManagerInterface, _ = dynlib.Lookup(waylandLib, "wl_data_device_manager_interface")
+		wlDataDeviceInterface, _ = dynlib.Lookup(waylandLib, "wl_data_device_interface")
+		wlDataOfferInterface, _ = dynlib.Lookup(waylandLib, "wl_data_offer_interface")
 	}
 
 	initWaylandProtocolTables()
@@ -495,17 +497,17 @@ func waylandGetPrimaryMonitor() uintptr {
 	return 1
 }
 
-func waylandGetVideoMode(monitor uintptr) GLFWvidmode {
+func waylandGetVideoMode(monitor uintptr) VideoMode {
 	return wlCurrentMode
 }
 
-func waylandGetVideoModes(monitor uintptr) []GLFWvidmode {
+func waylandGetVideoModes(monitor uintptr) []VideoMode {
 	if len(wlModes) > 0 {
-		out := make([]GLFWvidmode, len(wlModes))
+		out := make([]VideoMode, len(wlModes))
 		copy(out, wlModes)
 		return out
 	}
-	return []GLFWvidmode{wlCurrentMode}
+	return []VideoMode{wlCurrentMode}
 }
 
 func waylandCreateWindow(w *Window, width, height int, title string, monitor uintptr) error {
@@ -538,7 +540,7 @@ func waylandCreateWindow(w *Window, width, height int, title string, monitor uin
 			if toplevel != 0 {
 				w.platformExtra = toplevel
 				wlProxyAddDispatcher(toplevel, wlDispatcherCallback, wlTagXdgToplevel, surf)
-				cTitle := CString(title)
+				cTitle := dynlib.CString(title)
 				wlCall(toplevel, xdgToplevelSetTitle, 0, 1, 0, uintptr(unsafe.Pointer(&cTitle[0])))
 				runtime.KeepAlive(cTitle)
 				if monitor != 0 {
@@ -557,8 +559,8 @@ func waylandDestroyWindow(w *Window) {
 	if w == nil || wlDisplay == 0 {
 		return
 	}
-	if w.cursorMode == GLFW_CURSOR_DISABLED {
-		waylandSetCursorMode(w, GLFW_CURSOR_NORMAL)
+	if w.cursorMode == CursorDisabled {
+		waylandSetCursorMode(w, CursorNormal)
 	}
 	if wlActivePointerWin == w {
 		wlActivePointerWin = nil
@@ -659,11 +661,11 @@ var (
 	wlLockedPointer uintptr
 )
 
-func waylandSetCursorMode(w *Window, mode int) {
+func waylandSetCursorMode(w *Window, mode CursorMode) {
 	if w == nil || wlDisplay == 0 {
 		return
 	}
-	if mode == GLFW_CURSOR_DISABLED {
+	if mode == CursorDisabled {
 		if wlPointer != 0 {
 			wlCall(wlPointer, wlPointerSetCursor, 0, 1, 0, uintptr(wlPointerSerial), 0, 0, 0)
 		}
@@ -700,168 +702,153 @@ func waylandGetCursorPos(w *Window) (float64, float64) {
 	return w.cursorX, w.cursorY
 }
 
-func waylandCreateWindowSurface(instance uintptr, w *Window, allocator uintptr, surface *uint64) (int32, error) {
-	if err := bindInstance(&VkCreateWaylandSurfaceKHR, instance, "vkCreateWaylandSurfaceKHR"); err != nil {
-		return VK_ERROR_INITIALIZATION_FAILED, err
-	}
-	info := VkWaylandSurfaceCreateInfoKHR{
-		SType:   VK_STRUCTURE_TYPE_WAYLAND_SURFACE_CREATE_INFO_KHR,
-		Display: wlDisplay,
-		Surface: w.platformSurface,
-	}
-	res := VkCreateWaylandSurfaceKHR(instance, &info, allocator, surface)
-	if res != VK_SUCCESS {
-		return res, fmt.Errorf("vkCreateWaylandSurfaceKHR returned %d", res)
-	}
-	return VK_SUCCESS, nil
-}
 
-func translateEvdevKey(code uint32) (int, rune) {
+func translateEvdevKey(code uint32) (Key, rune) {
 	switch code {
 	case 1:
-		return GLFW_KEY_ESCAPE, 0
+		return KeyEscape, 0
 	case 2:
-		return GLFW_KEY_1, '1'
+		return Key1, '1'
 	case 3:
-		return GLFW_KEY_2, '2'
+		return Key2, '2'
 	case 4:
-		return GLFW_KEY_3, '3'
+		return Key3, '3'
 	case 5:
-		return GLFW_KEY_4, '4'
+		return Key4, '4'
 	case 6:
-		return GLFW_KEY_5, '5'
+		return Key5, '5'
 	case 7:
-		return GLFW_KEY_6, '6'
+		return Key6, '6'
 	case 8:
-		return GLFW_KEY_7, '7'
+		return Key7, '7'
 	case 9:
-		return GLFW_KEY_8, '8'
+		return Key8, '8'
 	case 10:
-		return GLFW_KEY_9, '9'
+		return Key9, '9'
 	case 11:
-		return GLFW_KEY_0, '0'
+		return Key0, '0'
 	case 14:
-		return GLFW_KEY_BACKSPACE, 0
+		return KeyBackspace, 0
 	case 15:
-		return GLFW_KEY_TAB, 0
+		return KeyTab, 0
 	case 16:
-		return GLFW_KEY_Q, 'q'
+		return KeyQ, 'q'
 	case 17:
-		return GLFW_KEY_W, 'w'
+		return KeyW, 'w'
 	case 18:
-		return GLFW_KEY_E, 'e'
+		return KeyE, 'e'
 	case 19:
-		return GLFW_KEY_R, 'r'
+		return KeyR, 'r'
 	case 20:
-		return GLFW_KEY_T, 't'
+		return KeyT, 't'
 	case 21:
-		return GLFW_KEY_Y, 'y'
+		return KeyY, 'y'
 	case 22:
-		return GLFW_KEY_U, 'u'
+		return KeyU, 'u'
 	case 23:
-		return GLFW_KEY_I, 'i'
+		return KeyI, 'i'
 	case 24:
-		return GLFW_KEY_O, 'o'
+		return KeyO, 'o'
 	case 25:
-		return GLFW_KEY_P, 'p'
+		return KeyP, 'p'
 	case 28:
-		return GLFW_KEY_ENTER, 0
+		return KeyEnter, 0
 	case 29:
-		return GLFW_KEY_LEFT_CONTROL, 0
+		return KeyLeftControl, 0
 	case 30:
-		return GLFW_KEY_A, 'a'
+		return KeyA, 'a'
 	case 31:
-		return GLFW_KEY_S, 's'
+		return KeyS, 's'
 	case 32:
-		return GLFW_KEY_D, 'd'
+		return KeyD, 'd'
 	case 33:
-		return GLFW_KEY_F, 'f'
+		return KeyF, 'f'
 	case 34:
-		return GLFW_KEY_G, 'g'
+		return KeyG, 'g'
 	case 35:
-		return GLFW_KEY_H, 'h'
+		return KeyH, 'h'
 	case 36:
-		return GLFW_KEY_J, 'j'
+		return KeyJ, 'j'
 	case 37:
-		return GLFW_KEY_K, 'k'
+		return KeyK, 'k'
 	case 38:
-		return GLFW_KEY_L, 'l'
+		return KeyL, 'l'
 	case 42:
-		return GLFW_KEY_LEFT_SHIFT, 0
+		return KeyLeftShift, 0
 	case 44:
-		return GLFW_KEY_Z, 'z'
+		return KeyZ, 'z'
 	case 45:
-		return GLFW_KEY_X, 'x'
+		return KeyX, 'x'
 	case 46:
-		return GLFW_KEY_C, 'c'
+		return KeyC, 'c'
 	case 47:
-		return GLFW_KEY_V, 'v'
+		return KeyV, 'v'
 	case 48:
-		return GLFW_KEY_B, 'b'
+		return KeyB, 'b'
 	case 49:
-		return GLFW_KEY_N, 'n'
+		return KeyN, 'n'
 	case 50:
-		return GLFW_KEY_M, 'm'
+		return KeyM, 'm'
 	case 54:
-		return GLFW_KEY_RIGHT_SHIFT, 0
+		return KeyRightShift, 0
 	case 56:
-		return GLFW_KEY_LEFT_ALT, 0
+		return KeyLeftAlt, 0
 	case 57:
-		return GLFW_KEY_SPACE, ' '
+		return KeySpace, ' '
 	case 59:
-		return GLFW_KEY_F1, 0
+		return KeyF1, 0
 	case 60:
-		return GLFW_KEY_F2, 0
+		return KeyF2, 0
 	case 61:
-		return GLFW_KEY_F3, 0
+		return KeyF3, 0
 	case 62:
-		return GLFW_KEY_F4, 0
+		return KeyF4, 0
 	case 63:
-		return GLFW_KEY_F5, 0
+		return KeyF5, 0
 	case 64:
-		return GLFW_KEY_F6, 0
+		return KeyF6, 0
 	case 65:
-		return GLFW_KEY_F7, 0
+		return KeyF7, 0
 	case 66:
-		return GLFW_KEY_F8, 0
+		return KeyF8, 0
 	case 67:
-		return GLFW_KEY_F9, 0
+		return KeyF9, 0
 	case 68:
-		return GLFW_KEY_F10, 0
+		return KeyF10, 0
 	case 87:
-		return GLFW_KEY_F11, 0
+		return KeyF11, 0
 	case 88:
-		return GLFW_KEY_F12, 0
+		return KeyF12, 0
 	case 97:
-		return GLFW_KEY_RIGHT_CONTROL, 0
+		return KeyRightControl, 0
 	case 100:
-		return GLFW_KEY_RIGHT_ALT, 0
+		return KeyRightAlt, 0
 	case 102:
-		return GLFW_KEY_HOME, 0
+		return KeyHome, 0
 	case 103:
-		return GLFW_KEY_UP, 0
+		return KeyUp, 0
 	case 104:
-		return GLFW_KEY_PAGE_UP, 0
+		return KeyPageUp, 0
 	case 105:
-		return GLFW_KEY_LEFT, 0
+		return KeyLeft, 0
 	case 106:
-		return GLFW_KEY_RIGHT, 0
+		return KeyRight, 0
 	case 107:
-		return GLFW_KEY_END, 0
+		return KeyEnd, 0
 	case 108:
-		return GLFW_KEY_DOWN, 0
+		return KeyDown, 0
 	case 109:
-		return GLFW_KEY_PAGE_DOWN, 0
+		return KeyPageDown, 0
 	case 110:
-		return GLFW_KEY_INSERT, 0
+		return KeyInsert, 0
 	case 111:
-		return GLFW_KEY_DELETE, 0
+		return KeyDelete, 0
 	case 125:
-		return GLFW_KEY_LEFT_SUPER, 0
+		return KeyLeftSuper, 0
 	case 126:
-		return GLFW_KEY_RIGHT_SUPER, 0
+		return KeyRightSuper, 0
 	default:
-		return GLFW_KEY_UNKNOWN, 0
+		return KeyUnknown, 0
 	}
 }
 
@@ -874,9 +861,10 @@ func waylandUniversalDispatcher(implData, target uintptr, opcode uint32, message
 	case wlTagRegistry:
 		if opcode == 0 { // global(name: u, interface: s, version: u)
 			name := uint32(args[0])
-			ifaceName := String((*byte)(unsafe.Pointer(args[1])))
+			ifacePtr := *(**byte)(unsafe.Add(unsafe.Pointer(rawArgs), unsafe.Sizeof(uintptr(0))))
+			ifaceName := dynlib.GoString(ifacePtr)
 			ver := uint32(args[2])
-			cname := CString(ifaceName)
+			cname := dynlib.CString(ifaceName)
 			switch ifaceName {
 			case "wl_compositor":
 				if ver > 4 {
@@ -930,7 +918,7 @@ func waylandUniversalDispatcher(implData, target uintptr, opcode uint32, message
 				refresh = 60
 			}
 			if w > 0 && h > 0 {
-				m := GLFWvidmode{Width: w, Height: h, RedBits: 8, GreenBits: 8, BlueBits: 8, RefreshRate: refresh}
+				m := VideoMode{Width: w, Height: h, RedBits: 8, GreenBits: 8, BlueBits: 8, RefreshRate: refresh}
 				wlModes = append(wlModes, m)
 				if (flags & 1) != 0 { // WL_OUTPUT_MODE_CURRENT
 					wlCurrentMode = m
@@ -968,7 +956,7 @@ func waylandUniversalDispatcher(implData, target uintptr, opcode uint32, message
 			if w != nil {
 				sx := wlFixedToFloat(int32(args[2]))
 				sy := wlFixedToFloat(int32(args[3]))
-				if w.cursorMode != GLFW_CURSOR_DISABLED {
+				if w.cursorMode != CursorDisabled {
 					w.dispatchCursorPos(sx, sy)
 				}
 			}
@@ -976,7 +964,7 @@ func waylandUniversalDispatcher(implData, target uintptr, opcode uint32, message
 			wlPointerSerial = uint32(args[0])
 		case 2: // motion(time: u, sx: f, sy: f)
 			w := wlActivePointerWin
-			if w != nil && w.cursorMode != GLFW_CURSOR_DISABLED {
+			if w != nil && w.cursorMode != CursorDisabled {
 				sx := wlFixedToFloat(int32(args[1]))
 				sy := wlFixedToFloat(int32(args[2]))
 				w.dispatchCursorPos(sx, sy)
@@ -987,18 +975,18 @@ func waylandUniversalDispatcher(implData, target uintptr, opcode uint32, message
 			if w != nil {
 				btnCode := uint32(args[2])
 				state := uint32(args[3])
-				action := GLFW_RELEASE
+				action := Release
 				if state != 0 {
-					action = GLFW_PRESS
+					action = Press
 				}
-				btn := GLFW_MOUSE_BUTTON_LEFT
+				btn := MouseLeft
 				switch btnCode {
 				case 0x110:
-					btn = GLFW_MOUSE_BUTTON_LEFT
+					btn = MouseLeft
 				case 0x111:
-					btn = GLFW_MOUSE_BUTTON_RIGHT
+					btn = MouseRight
 				case 0x112:
-					btn = GLFW_MOUSE_BUTTON_MIDDLE
+					btn = MouseMiddle
 				}
 				w.dispatchMouseButton(btn, action, wlModState)
 			}
@@ -1040,13 +1028,13 @@ func waylandUniversalDispatcher(implData, target uintptr, opcode uint32, message
 				evKey := uint32(args[2])
 				state := uint32(args[3])
 				key, ch := translateEvdevKey(evKey)
-				action := GLFW_RELEASE
+				action := Release
 				if state != 0 {
-					action = GLFW_PRESS
+					action = Press
 				}
 				w.dispatchKey(key, int(evKey+8), action, wlModState)
-				if action == GLFW_PRESS && ch != 0 {
-					if (wlModState & GLFW_MOD_SHIFT) != 0 && ch >= 'a' && ch <= 'z' {
+				if action == Press && ch != 0 {
+					if (wlModState & ModShift) != 0 && ch >= 'a' && ch <= 'z' {
 						ch = ch - 'a' + 'A'
 					}
 					w.dispatchChar(ch)
@@ -1054,18 +1042,18 @@ func waylandUniversalDispatcher(implData, target uintptr, opcode uint32, message
 			}
 		case 4: // modifiers(serial: u, depressed: u, latched: u, locked: u, group: u)
 			dep := uint32(args[1])
-			mods := 0
+			var mods Mod
 			if (dep & 1) != 0 {
-				mods |= GLFW_MOD_SHIFT
+				mods |= ModShift
 			}
 			if (dep & 4) != 0 {
-				mods |= GLFW_MOD_CONTROL
+				mods |= ModControl
 			}
 			if (dep & 8) != 0 {
-				mods |= GLFW_MOD_ALT
+				mods |= ModAlt
 			}
 			if (dep & 64) != 0 {
-				mods |= GLFW_MOD_SUPER
+				mods |= ModSuper
 			}
 			wlModState = mods
 		}
@@ -1084,7 +1072,7 @@ func waylandUniversalDispatcher(implData, target uintptr, opcode uint32, message
 			wlActivePointerWin = lookupWindow(surf)
 			if offer != 0 {
 				wlActiveDataOffer = offer
-				mime := CString("text/uri-list")
+				mime := dynlib.CString("text/uri-list")
 				wlCall(offer, wlDataOfferAccept, 0, 1, 0, uintptr(serial), uintptr(unsafe.Pointer(&mime[0])))
 				runtime.KeepAlive(mime)
 			}
@@ -1092,7 +1080,7 @@ func waylandUniversalDispatcher(implData, target uintptr, opcode uint32, message
 			if wlActiveDataOffer != 0 && wlActivePointerWin != nil {
 				var p [2]int
 				if syscall.Pipe(p[:]) == nil {
-					mime := CString("text/uri-list")
+					mime := dynlib.CString("text/uri-list")
 					wlCall(wlActiveDataOffer, wlDataOfferReceive, 0, 1, 0, uintptr(unsafe.Pointer(&mime[0])), uintptr(p[1]))
 					runtime.KeepAlive(mime)
 					wlDisplayFlush(wlDisplay)
@@ -1125,7 +1113,7 @@ func waylandUniversalDispatcher(implData, target uintptr, opcode uint32, message
 			width := int(int32(args[0]))
 			height := int(int32(args[1]))
 			if width > 0 && height > 0 {
-				for _, w := range glfwWindows {
+				for _, w := range activeWindows {
 					if w.platformExtra == target {
 						w.dispatchWindowSize(width, height)
 						w.dispatchFramebufferSize(width*wlOutputScale, height*wlOutputScale)
@@ -1133,7 +1121,7 @@ func waylandUniversalDispatcher(implData, target uintptr, opcode uint32, message
 				}
 			}
 		case 1: // close()
-			for _, w := range glfwWindows {
+			for _, w := range activeWindows {
 				if w.platformExtra == target {
 					w.shouldClose = true
 				}
@@ -1147,7 +1135,7 @@ func waylandUniversalDispatcher(implData, target uintptr, opcode uint32, message
 				dx = wlFixedToFloat(int32(args[2]))
 				dy = wlFixedToFloat(int32(args[3]))
 			}
-			if wlActivePointerWin != nil && wlActivePointerWin.cursorMode == GLFW_CURSOR_DISABLED {
+			if wlActivePointerWin != nil && wlActivePointerWin.cursorMode == CursorDisabled {
 				wlActivePointerWin.dispatchRelativeCursorDelta(dx, dy)
 			}
 		}

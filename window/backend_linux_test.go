@@ -1,6 +1,6 @@
 //go:build linux
 
-package binding
+package window
 
 import (
 	"encoding/binary"
@@ -15,6 +15,8 @@ import (
 	"time"
 	"unsafe"
 
+	"github.com/banditmoscow1337/minivk/internal/dynlib"
+	"github.com/banditmoscow1337/minivk/vk"
 	"github.com/ebitengine/purego"
 )
 
@@ -22,11 +24,11 @@ import (
 // libwayland-server.so.0 using purego and exercises the Wayland client backend
 // (linux_wayland.go) + VK_KHR_wayland_surface over a live Unix domain socket.
 func TestLinuxWaylandLiveServer(t *testing.T) {
-	srvLib, err := loadLibrary([]string{"libwayland-server.so.0", "libwayland-server.so"})
+	srvLib, err := dynlib.Load([]string{"libwayland-server.so.0", "libwayland-server.so"})
 	if err != nil {
 		t.Skipf("libwayland-server.so.0 not available: %v", err)
 	}
-	defer closeLibrary(srvLib)
+	defer dynlib.Close(srvLib)
 
 	var (
 		wlDisplayCreate         func() uintptr
@@ -53,16 +55,16 @@ func TestLinuxWaylandLiveServer(t *testing.T) {
 		{&wlResourceCreate, "wl_resource_create"},
 		{&wlResourceSetDispatcher, "wl_resource_set_dispatcher"},
 	} {
-		if err := bindLibrary(b.fn, srvLib, b.name); err != nil {
+		if err := dynlib.BindSymbol(b.fn, srvLib, b.name); err != nil {
 			t.Fatalf("bind server %s: %v", b.name, err)
 		}
 	}
 
-	srvCompIface, err := lookupLibrary(srvLib, "wl_compositor_interface")
+	srvCompIface, err := dynlib.Lookup(srvLib, "wl_compositor_interface")
 	if err != nil {
 		t.Fatalf("lookup wl_compositor_interface: %v", err)
 	}
-	srvSurfIface, err := lookupLibrary(srvLib, "wl_surface_interface")
+	srvSurfIface, err := dynlib.Lookup(srvLib, "wl_surface_interface")
 	if err != nil {
 		t.Fatalf("lookup wl_surface_interface: %v", err)
 	}
@@ -105,7 +107,7 @@ func TestLinuxWaylandLiveServer(t *testing.T) {
 	if sockNamePtr == nil {
 		t.Fatalf("wl_display_add_socket_auto failed")
 	}
-	sockName := String(sockNamePtr)
+	sockName := dynlib.GoString(sockNamePtr)
 	t.Setenv("WAYLAND_DISPLAY", sockName)
 
 	stopCh := make(chan struct{})
@@ -129,67 +131,68 @@ func TestLinuxWaylandLiveServer(t *testing.T) {
 		wg.Wait()
 	}()
 
-	SetLinuxBackend("wayland")
-	defer SetLinuxBackend("auto")
-
-	if GlfwInit() != GLFW_TRUE {
-		t.Fatalf("GlfwInit(wayland) failed: %v", LastGLFWError("wayland init"))
-	}
-	defer GlfwTerminate()
-
-	if ActiveLinuxBackend() != "wayland" {
-		t.Fatalf("expected ActiveLinuxBackend() == wayland, got %s", ActiveLinuxBackend())
-	}
-
-	var extCount uint32
-	extPtr := GlfwGetRequiredInstanceExtensions(&extCount)
-	if extPtr == nil || extCount != 2 {
-		t.Fatalf("expected 2 Wayland Vulkan extensions, got %d", extCount)
-	}
-	exts := unsafe.Slice(extPtr, int(extCount))
-	if String(exts[0]) != "VK_KHR_surface" || String(exts[1]) != "VK_KHR_wayland_surface" {
-		t.Fatalf("unexpected Wayland extensions: %s, %s", String(exts[0]), String(exts[1]))
-	}
-
-	win, err := CreateWindow(640, 480, "Wayland PureGo Test", 0, 0)
+	app, err := Init(AppConfig{LinuxBackend: BackendWayland})
 	if err != nil {
-		t.Fatalf("CreateWindow(wayland) failed: %v", err)
+		t.Fatalf("Init(wayland) failed: %v", err)
+	}
+	defer app.Close()
+
+	if app.ActiveBackend() != "wayland" {
+		t.Fatalf("expected ActiveBackend() == wayland, got %s", app.ActiveBackend())
+	}
+
+	exts := app.RequiredVulkanExtensions()
+	if len(exts) != 2 || exts[0] != "VK_KHR_surface" || exts[1] != "VK_KHR_wayland_surface" {
+		t.Fatalf("unexpected Wayland extensions: %v", exts)
+	}
+
+	win, err := app.NewWindow(Config{Title: "Wayland PureGo Test", Width: 640, Height: 480})
+	if err != nil {
+		t.Fatalf("NewWindow(wayland) failed: %v", err)
 	}
 	w, h := win.Size()
 	if w != 640 || h != 480 {
 		t.Fatalf("expected 640x480, got %dx%d", w, h)
 	}
 
-	// Test VkSurfaceKHR creation via GlfwCreateWindowSurface if Vulkan ICD is available
-	if InitVulkanBindings() == nil {
-		appInfo := VkApplicationInfo{
-			SType:      VK_STRUCTURE_TYPE_APPLICATION_INFO,
-			ApiVersion: VkMakeVersion(1, 0, 0),
+	// Test VkSurfaceKHR creation via vk.CreateSurface if Vulkan ICD is available
+	if vk.Init() == nil {
+		defer vk.Close()
+		extBytes := make([][]byte, len(exts))
+		extPtrs := make([]*byte, len(exts))
+		for i, e := range exts {
+			extBytes[i] = vk.CString(e)
+			extPtrs[i] = &extBytes[i][0]
 		}
-		createInfo := VkInstanceCreateInfo{
-			SType:                   VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO,
+		appInfo := vk.VkApplicationInfo{
+			SType:      vk.VK_STRUCTURE_TYPE_APPLICATION_INFO,
+			ApiVersion: vk.MakeVersion(1, 0, 0),
+		}
+		createInfo := vk.VkInstanceCreateInfo{
+			SType:                   vk.VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO,
 			PApplicationInfo:        &appInfo,
-			EnabledExtensionCount:   extCount,
-			PpEnabledExtensionNames: extPtr,
+			EnabledExtensionCount:   uint32(len(extPtrs)),
+			PpEnabledExtensionNames: &extPtrs[0],
 		}
 		var instance uintptr
-		if VkCreateInstance(&createInfo, 0, &instance) == VK_SUCCESS && instance != 0 {
-			_ = LoadInstance(instance)
-			var surface uint64
-			if res := GlfwCreateWindowSurface(instance, win.Handle(), 0, &surface); res != VK_SUCCESS || surface == 0 {
-				t.Fatalf("GlfwCreateWindowSurface(wayland) failed with VkResult=%d", res)
+		if vk.VkCreateInstance(&createInfo, 0, &instance) == vk.VK_SUCCESS && instance != 0 {
+			_ = vk.LoadInstance(instance)
+			surface, err := vk.CreateSurface(instance, win, 0)
+			if err != nil || surface == 0 {
+				t.Fatalf("vk.CreateSurface(wayland) failed: %v", err)
 			}
-			if VkDestroySurfaceKHR != nil {
-				VkDestroySurfaceKHR(instance, surface, 0)
+			if vk.VkDestroySurfaceKHR != nil {
+				vk.VkDestroySurfaceKHR(instance, surface, 0)
 			}
-			if VkDestroyInstance != nil {
-				VkDestroyInstance(instance, 0)
+			if vk.VkDestroyInstance != nil {
+				vk.VkDestroyInstance(instance, 0)
 			}
 		}
+		runtime.KeepAlive(extBytes)
 	}
 
-	GlfwPollEvents()
-	GlfwWaitEventsTimeout(0.005)
+	app.PollEvents()
+	app.WaitEventsTimeout(5 * time.Millisecond)
 	win.Destroy()
 	runtime.KeepAlive(compBind)
 	runtime.KeepAlive(compDisp)
@@ -230,21 +233,19 @@ func TestLinuxX11WireProtocolServer(t *testing.T) {
 
 	t.Setenv("DISPLAY", fmt.Sprintf(":%d", displayNum))
 	t.Setenv("XAUTHORITY", filepath.Join(t.TempDir(), "nonexistent_xauth"))
-	SetLinuxBackend("x11")
-	defer SetLinuxBackend("auto")
-
-	if GlfwInit() != GLFW_TRUE {
-		t.Fatalf("GlfwInit(x11) failed: %v", LastGLFWError("x11 init"))
-	}
-	defer GlfwTerminate()
-
-	if ActiveLinuxBackend() != "x11" {
-		t.Fatalf("expected ActiveLinuxBackend() == x11, got %s", ActiveLinuxBackend())
-	}
-
-	win, err := CreateWindow(640, 480, "X11 PureGo Test", 0, 0)
+	app, err := Init(AppConfig{LinuxBackend: BackendX11})
 	if err != nil {
-		t.Fatalf("CreateWindow(x11) failed: %v", err)
+		t.Fatalf("Init(x11) failed: %v", err)
+	}
+	defer app.Close()
+
+	if app.ActiveBackend() != "x11" {
+		t.Fatalf("expected ActiveBackend() == x11, got %s", app.ActiveBackend())
+	}
+
+	win, err := app.NewWindow(Config{Title: "X11 PureGo Test", Width: 640, Height: 480})
+	if err != nil {
+		t.Fatalf("NewWindow(x11) failed: %v", err)
 	}
 	w, h := win.Size()
 	if w != 640 || h != 480 {
@@ -254,14 +255,14 @@ func TestLinuxX11WireProtocolServer(t *testing.T) {
 	if px != 50 || py != 60 {
 		t.Fatalf("expected translated position (50, 60), got (%d, %d)", px, py)
 	}
-	cx, cy := win.GetCursorPos()
+	cx, cy := win.CursorPos()
 	if cx != 120 || cy != 90 {
 		t.Fatalf("expected queried cursor pos (120, 90), got (%f, %f)", cx, cy)
 	}
-	GlfwPollEvents()
-	GlfwWaitEventsTimeout(0.005)
+	app.PollEvents()
+	app.WaitEventsTimeout(5 * time.Millisecond)
 	win.Destroy()
-	GlfwTerminate()
+	app.Close()
 	wg.Wait()
 }
 
