@@ -695,6 +695,12 @@ func waylandSetCursorMode(w *Window, mode CursorMode) {
 	}
 }
 
+func waylandRawMouseMotionSupported() bool {
+	return wlRelPtrMgr != 0
+}
+
+func waylandSetRawMouseMotion(_ *Window, _ bool) {}
+
 func waylandGetCursorPos(w *Window) (float64, float64) {
 	if w == nil {
 		return 0, 0
@@ -847,6 +853,40 @@ func translateEvdevKey(code uint32) (Key, rune) {
 		return KeyLeftSuper, 0
 	case 126:
 		return KeyRightSuper, 0
+	case 12:
+		return KeyMinus, '-'
+	case 13:
+		return KeyEqual, '='
+	case 26:
+		return KeyLeftBracket, '['
+	case 27:
+		return KeyRightBracket, ']'
+	case 39:
+		return KeySemicolon, ';'
+	case 40:
+		return KeyApostrophe, '\''
+	case 41:
+		return KeyGraveAccent, '`'
+	case 43:
+		return KeyBackslash, '\\'
+	case 51:
+		return KeyComma, ','
+	case 52:
+		return KeyPeriod, '.'
+	case 53:
+		return KeySlash, '/'
+	case 58:
+		return KeyCapsLock, 0
+	case 69:
+		return KeyNumLock, 0
+	case 70:
+		return KeyScrollLock, 0
+	case 99:
+		return KeyPrintScreen, 0
+	case 119:
+		return KeyPause, 0
+	case 127:
+		return KeyMenu, 0
 	default:
 		return KeyUnknown, 0
 	}
@@ -979,7 +1019,8 @@ func waylandUniversalDispatcher(implData, target uintptr, opcode uint32, message
 				if state != 0 {
 					action = Press
 				}
-				btn := MouseLeft
+				var btn MouseButton
+				ok := true
 				switch btnCode {
 				case 0x110:
 					btn = MouseLeft
@@ -987,8 +1028,16 @@ func waylandUniversalDispatcher(implData, target uintptr, opcode uint32, message
 					btn = MouseRight
 				case 0x112:
 					btn = MouseMiddle
+				case 0x113:
+					btn = MouseButton4
+				case 0x114:
+					btn = MouseButton5
+				default:
+					ok = false
 				}
-				w.dispatchMouseButton(btn, action, wlModState)
+				if ok {
+					w.dispatchMouseButton(btn, action, wlModState)
+				}
 			}
 		case 4: // axis(time: u, axis: u, value: f)
 			w := wlActivePointerWin
@@ -1129,14 +1178,26 @@ func waylandUniversalDispatcher(implData, target uintptr, opcode uint32, message
 		}
 	case wlTagRelPointer:
 		if opcode == 0 { // relative_motion(utime_hi: u, utime_lo: u, dx: f, dy: f, dx_unaccel: f, dy_unaccel: f)
-			dx := wlFixedToFloat(int32(args[4]))
-			dy := wlFixedToFloat(int32(args[5]))
-			if dx == 0 && dy == 0 {
-				dx = wlFixedToFloat(int32(args[2]))
-				dy = wlFixedToFloat(int32(args[3]))
-			}
 			if wlActivePointerWin != nil && wlActivePointerWin.cursorMode == CursorDisabled {
-				wlActivePointerWin.dispatchRelativeCursorDelta(dx, dy)
+				var dx, dy float64
+				if wlActivePointerWin.rawMouseMotion {
+					dx = wlFixedToFloat(int32(args[4]))
+					dy = wlFixedToFloat(int32(args[5]))
+					if dx == 0 && dy == 0 {
+						dx = wlFixedToFloat(int32(args[2]))
+						dy = wlFixedToFloat(int32(args[3]))
+					}
+				} else {
+					dx = wlFixedToFloat(int32(args[2]))
+					dy = wlFixedToFloat(int32(args[3]))
+					if dx == 0 && dy == 0 {
+						dx = wlFixedToFloat(int32(args[4]))
+						dy = wlFixedToFloat(int32(args[5]))
+					}
+				}
+				if dx != 0 || dy != 0 {
+					wlActivePointerWin.dispatchRelativeCursorDelta(dx, dy)
+				}
 			}
 		}
 	}

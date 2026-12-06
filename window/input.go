@@ -128,6 +128,8 @@ const (
 	MouseMiddle  MouseButton = 2
 	MouseButton4 MouseButton = 3
 	MouseButton5 MouseButton = 4
+	Mouse4                   = MouseButton4
+	Mouse5                   = MouseButton5
 )
 
 // CursorMode controls cursor visibility and pointer lock behavior.

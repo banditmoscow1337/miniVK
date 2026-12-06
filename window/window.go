@@ -20,12 +20,15 @@ type Window struct {
 	ypos        int
 	shouldClose bool
 	focused     bool
-	cursorMode  CursorMode
-	cursorX     float64
-	cursorY     float64
-	lastRawX    float64
-	lastRawY    float64
-	hasLastRaw  bool
+	cursorMode     CursorMode
+	rawMouseMotion bool
+	cursorX        float64
+	cursorY        float64
+	rawDeltaX      float64
+	rawDeltaY      float64
+	lastRawX       float64
+	lastRawY       float64
+	hasLastRaw     bool
 	monitor     uintptr
 	refreshRate int
 	keyState    map[Key]Action
@@ -41,8 +44,9 @@ type Window struct {
 	fbSizeCB      func(w *Window, width, height int)
 	keyCB         func(w *Window, key Key, scancode int, action Action, mods Mod)
 	charCB        func(w *Window, r rune)
-	cursorPosCB   func(w *Window, x, y float64)
-	mouseButtonCB func(w *Window, button MouseButton, action Action, mods Mod)
+	cursorPosCB     func(w *Window, x, y float64)
+	rawMouseDeltaCB func(w *Window, dx, dy float64)
+	mouseButtonCB   func(w *Window, button MouseButton, action Action, mods Mod)
 	scrollCB      func(w *Window, dx, dy float64)
 	dropCB        func(w *Window, paths []string)
 	focusCB       func(w *Window, focused bool)
@@ -136,7 +140,48 @@ func (w *Window) SetCursorMode(mode CursorMode) {
 		return
 	}
 	w.cursorMode = mode
+	w.rawDeltaX = 0
+	w.rawDeltaY = 0
 	platformSetCursorMode(w, mode)
+}
+
+// RawMouseMotionSupported reports whether the active OS backend supports
+// unaccelerated raw mouse delta input when CursorDisabled is active.
+func (w *Window) RawMouseMotionSupported() bool {
+	return platformRawMouseMotionSupported()
+}
+
+// RawMouseMotion reports whether raw (unaccelerated) mouse motion is enabled for this window.
+func (w *Window) RawMouseMotion() bool {
+	if w == nil {
+		return false
+	}
+	return w.rawMouseMotion
+}
+
+// SetRawMouseMotion enables or disables raw (unaccelerated) mouse deltas when
+// CursorMode is CursorDisabled. When enabled on a supported platform, OS pointer
+// acceleration is bypassed.
+func (w *Window) SetRawMouseMotion(enabled bool) {
+	if w == nil {
+		return
+	}
+	w.rawMouseMotion = enabled
+	w.rawDeltaX = 0
+	w.rawDeltaY = 0
+	platformSetRawMouseMotion(w, enabled)
+}
+
+// ConsumeRawMouseDelta returns the accumulated relative mouse delta since the
+// previous call and resets the accumulator to zero.
+func (w *Window) ConsumeRawMouseDelta() (dx, dy float64) {
+	if w == nil {
+		return 0, 0
+	}
+	dx, dy = w.rawDeltaX, w.rawDeltaY
+	w.rawDeltaX = 0
+	w.rawDeltaY = 0
+	return dx, dy
 }
 
 // SetMonitor moves or resizes the window, switching between windowed (m == 0)
@@ -189,6 +234,14 @@ func (w *Window) OnChar(cb func(w *Window, r rune)) {
 func (w *Window) OnCursorMove(cb func(w *Window, x, y float64)) {
 	if w != nil {
 		w.cursorPosCB = cb
+	}
+}
+
+// OnRawMouseDelta registers a callback invoked with relative mouse movement deltas
+// while CursorDisabled is active (unaccelerated when RawMouseMotion is enabled).
+func (w *Window) OnRawMouseDelta(cb func(w *Window, dx, dy float64)) {
+	if w != nil {
+		w.rawMouseDeltaCB = cb
 	}
 }
 
@@ -280,8 +333,13 @@ func (w *Window) dispatchRelativeCursorDelta(dx, dy float64) {
 	if w == nil {
 		return
 	}
+	w.rawDeltaX += dx
+	w.rawDeltaY += dy
 	w.cursorX += dx
 	w.cursorY += dy
+	if w.rawMouseDeltaCB != nil {
+		w.rawMouseDeltaCB(w, dx, dy)
+	}
 	if w.cursorPosCB != nil {
 		w.cursorPosCB(w, w.cursorX, w.cursorY)
 	}

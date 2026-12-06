@@ -69,6 +69,7 @@ var (
 	VkCmdPipelineBarrier                   func(commandBuffer uintptr, srcStageMask uint32, dstStageMask uint32, dependencyFlags uint32, memoryBarrierCount uint32, pMemoryBarriers *VkMemoryBarrier, bufferMemoryBarrierCount uint32, pBufferMemoryBarriers *VkBufferMemoryBarrier, imageMemoryBarrierCount uint32, pImageMemoryBarriers *VkImageMemoryBarrier)
 	VkCmdBeginRenderPass                   func(commandBuffer uintptr, pRenderPassBegin *VkRenderPassBeginInfo, contents uint32)
 	VkCmdEndRenderPass                     func(commandBuffer uintptr)
+	VkCmdClearAttachments                  func(commandBuffer uintptr, attachmentCount uint32, pAttachments *VkClearAttachment, rectCount uint32, pRects *VkClearRect)
 	VkCmdBindPipeline                      func(commandBuffer uintptr, pipelineBindPoint uint32, pipeline uint64)
 	VkCmdBindDescriptorSets                func(commandBuffer uintptr, pipelineBindPoint uint32, layout uint64, firstSet uint32, descriptorSetCount uint32, pDescriptorSets *uint64, dynamicOffsetCount uint32, pDynamicOffsets *uint32)
 	VkCmdBindVertexBuffers                 func(commandBuffer uintptr, firstBinding uint32, bindingCount uint32, pBuffers *uint64, pOffsets *uint64)

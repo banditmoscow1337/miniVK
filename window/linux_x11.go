@@ -20,8 +20,11 @@ const (
 	x11FocusIn          = 9
 	x11FocusOut         = 10
 	x11ConfigureNotify  = 22
-	x11ClientMessage    = 33
-	x11SelectionNotify  = 31
+	x11ClientMessage       = 33
+	x11SelectionNotify     = 31
+	x11GenericEvent        = 35
+	x11XIAllMasterDevices  = 1
+	x11XIRawMotion         = 17
 
 	x11KeyPressMask        = 1 << 0
 	x11KeyReleaseMask      = 1 << 1
@@ -204,10 +207,56 @@ type xrrScreenSize struct {
 	MHeight int32
 }
 
+type xGenericEventCookie struct {
+	Type      int32
+	_         int32
+	Serial    uintptr
+	SendEvent int32
+	_         int32
+	Display   uintptr
+	Extension int32
+	EvType    int32
+	Cookie    uint32
+	_         uint32
+	Data      uintptr
+}
+
+type xiEventMask struct {
+	DeviceID int32
+	MaskLen  int32
+	Mask     *byte
+}
+
+type xiValuatorState struct {
+	MaskLen int32
+	_       int32
+	Mask    *byte
+	Values  *float64
+}
+
+type xiRawEvent struct {
+	Type      int32
+	_         int32
+	Serial    uintptr
+	SendEvent int32
+	_         int32
+	Display   uintptr
+	Extension int32
+	EvType    int32
+	Time      uintptr
+	DeviceID  int32
+	SourceID  int32
+	Detail    int32
+	Flags     int32
+	Valuators xiValuatorState
+	RawValues *float64
+}
+
 var (
 	x11Lib    uintptr
 	xrandrLib uintptr
 	xfixesLib uintptr
+	xiLib     uintptr
 
 	xOpenDisplay          func(displayName *byte) uintptr
 	xCloseDisplay         func(dpy uintptr) int32
@@ -254,6 +303,15 @@ var (
 
 	xfixesHideCursor func(dpy, w uintptr)
 	xfixesShowCursor func(dpy, w uintptr)
+
+	xQueryExtension func(dpy uintptr, name *byte, majorOpcode, firstEvent, firstError *int32) int32
+	xGetEventData   func(dpy uintptr, cookie *xGenericEventCookie) int32
+	xFreeEventData  func(dpy uintptr, cookie *xGenericEventCookie)
+	xiQueryVersion  func(dpy uintptr, major, minor *int32) int32
+	xiSelectEvents  func(dpy, win uintptr, masks *xiEventMask, numMasks int32) int32
+
+	x11XiOpcode    int32
+	x11XiAvailable bool
 
 	x11Dpy             uintptr
 	x11Screen          int32
@@ -335,6 +393,9 @@ func x11Init() error {
 				return err
 			}
 		}
+		_ = dynlib.BindSymbol(&xQueryExtension, x11Lib, "XQueryExtension")
+		_ = dynlib.BindSymbol(&xGetEventData, x11Lib, "XGetEventData")
+		_ = dynlib.BindSymbol(&xFreeEventData, x11Lib, "XFreeEventData")
 	}
 
 	if xrandrLib == 0 {
@@ -358,12 +419,35 @@ func x11Init() error {
 		}
 	}
 
+	if xiLib == 0 {
+		if h, err := dynlib.Load([]string{"libXi.so.6", "libXi.so"}); err == nil {
+			xiLib = h
+			_ = dynlib.BindSymbol(&xiQueryVersion, xiLib, "XIQueryVersion")
+			_ = dynlib.BindSymbol(&xiSelectEvents, xiLib, "XISelectEvents")
+		}
+	}
+
 	x11Dpy = xOpenDisplay(nil)
 	if x11Dpy == 0 {
 		return fmt.Errorf("XOpenDisplay failed (check DISPLAY environment variable)")
 	}
 	x11Screen = xDefaultScreen(x11Dpy)
 	x11Root = xRootWindow(x11Dpy, x11Screen)
+
+	x11XiAvailable = false
+	x11XiOpcode = 0
+	if xQueryExtension != nil && xGetEventData != nil && xFreeEventData != nil && xiQueryVersion != nil && xiSelectEvents != nil {
+		extName := dynlib.CString("XInputExtension")
+		var opcode, firstEv, firstErr int32
+		if xQueryExtension(x11Dpy, &extName[0], &opcode, &firstEv, &firstErr) != 0 {
+			major, minor := int32(2), int32(0)
+			if xiQueryVersion(x11Dpy, &major, &minor) == 0 && major >= 2 {
+				x11XiOpcode = opcode
+				x11XiAvailable = true
+			}
+		}
+		runtime.KeepAlive(extName)
+	}
 
 	x11AtomWMProtocols = x11Atom("WM_PROTOCOLS")
 	x11AtomWMDeleteWin = x11Atom("WM_DELETE_WINDOW")
@@ -384,9 +468,12 @@ func x11Init() error {
 
 func x11Terminate() {
 	if x11Dpy != 0 {
+		x11SelectRawMotion(false)
 		xCloseDisplay(x11Dpy)
 		x11Dpy = 0
 	}
+	x11XiAvailable = false
+	x11XiOpcode = 0
 }
 
 func x11GetPrimaryMonitor() uintptr {
@@ -638,11 +725,43 @@ func x11GetWindowPos(w *Window) (int, int) {
 	return w.xpos, w.ypos
 }
 
+func x11SelectRawMotion(enable bool) {
+	if !x11XiAvailable || x11Dpy == 0 || x11Root == 0 || xiSelectEvents == nil {
+		return
+	}
+	var maskBytes [4]byte
+	if enable {
+		maskBytes[x11XIRawMotion>>3] |= 1 << (x11XIRawMotion & 7)
+	}
+	em := xiEventMask{
+		DeviceID: x11XIAllMasterDevices,
+		MaskLen:  int32(len(maskBytes)),
+		Mask:     &maskBytes[0],
+	}
+	xiSelectEvents(x11Dpy, x11Root, &em, 1)
+	runtime.KeepAlive(maskBytes)
+}
+
+func x11RawMouseMotionSupported() bool {
+	return x11XiAvailable
+}
+
+func x11SetRawMouseMotion(w *Window, enabled bool) {
+	if w == nil || x11Dpy == 0 {
+		return
+	}
+	if w.cursorMode == CursorDisabled {
+		x11SelectRawMotion(enabled)
+		xFlush(x11Dpy)
+	}
+}
+
 func x11SetCursorMode(w *Window, mode CursorMode) {
 	if w == nil || w.platformHandle == 0 || x11Dpy == 0 {
 		return
 	}
-	if mode == CursorDisabled {
+	switch mode {
+	case CursorDisabled:
 		if xfixesHideCursor != nil {
 			xfixesHideCursor(x11Dpy, w.platformHandle)
 		}
@@ -663,8 +782,17 @@ func x11SetCursorMode(w *Window, mode CursorMode) {
 		w.lastRawX = float64(cx)
 		w.lastRawY = float64(cy)
 		w.hasLastRaw = true
+		x11SelectRawMotion(w.rawMouseMotion)
 		xFlush(x11Dpy)
-	} else {
+	case CursorHidden:
+		x11SelectRawMotion(false)
+		xUngrabPointer(x11Dpy, x11CurrentTime)
+		if xfixesHideCursor != nil {
+			xfixesHideCursor(x11Dpy, w.platformHandle)
+		}
+		xFlush(x11Dpy)
+	default:
+		x11SelectRawMotion(false)
 		xUngrabPointer(x11Dpy, x11CurrentTime)
 		if xfixesShowCursor != nil {
 			xfixesShowCursor(x11Dpy, w.platformHandle)
@@ -795,6 +923,40 @@ func translateX11Keysym(sym uintptr) Key {
 		return KeyLeftSuper
 	case 0xffec:
 		return KeyRightSuper
+	case 0x0027:
+		return KeyApostrophe
+	case 0x002c:
+		return KeyComma
+	case 0x002d:
+		return KeyMinus
+	case 0x002e:
+		return KeyPeriod
+	case 0x002f:
+		return KeySlash
+	case 0x003b:
+		return KeySemicolon
+	case 0x003d:
+		return KeyEqual
+	case 0x005b:
+		return KeyLeftBracket
+	case 0x005c:
+		return KeyBackslash
+	case 0x005d:
+		return KeyRightBracket
+	case 0x0060:
+		return KeyGraveAccent
+	case 0xffe5:
+		return KeyCapsLock
+	case 0xff14:
+		return KeyScrollLock
+	case 0xff7f:
+		return KeyNumLock
+	case 0xff61:
+		return KeyPrintScreen
+	case 0xff13:
+		return KeyPause
+	case 0xff67:
+		return KeyMenu
 	default:
 		return KeyUnknown
 	}
@@ -883,6 +1045,10 @@ func x11ProcessEvent(ev *xEvent) {
 			if evType == x11ButtonPress {
 				w.dispatchScroll(-1.0, 0)
 			}
+		case 8:
+			w.dispatchMouseButton(MouseButton4, action, mods)
+		case 9:
+			w.dispatchMouseButton(MouseButton5, action, mods)
 		}
 	case x11MotionNotify:
 		me := (*xMotionEvent)(unsafe.Pointer(ev))
@@ -896,13 +1062,70 @@ func x11ProcessEvent(ev *xEvent) {
 			if me.X == cx && me.Y == cy {
 				return
 			}
-			dx := float64(me.X) - float64(cx)
-			dy := float64(me.Y) - float64(cy)
-			w.dispatchRelativeCursorDelta(dx, dy)
+			if !w.rawMouseMotion || !x11XiAvailable {
+				dx := float64(me.X) - float64(cx)
+				dy := float64(me.Y) - float64(cy)
+				w.dispatchRelativeCursorDelta(dx, dy)
+			}
 			xWarpPointer(x11Dpy, 0, w.platformHandle, 0, 0, 0, 0, cx, cy)
 			xFlush(x11Dpy)
 		} else {
 			w.dispatchCursorPos(float64(me.X), float64(me.Y))
+		}
+	case x11GenericEvent:
+		if !x11XiAvailable || xGetEventData == nil || xFreeEventData == nil {
+			return
+		}
+		cookie := (*xGenericEventCookie)(unsafe.Pointer(ev))
+		if cookie.Extension != x11XiOpcode || cookie.EvType != x11XIRawMotion {
+			return
+		}
+		if xGetEventData(x11Dpy, cookie) == 0 {
+			return
+		}
+		defer xFreeEventData(x11Dpy, cookie)
+		if cookie.Data == 0 {
+			return
+		}
+		re := (*xiRawEvent)(unsafe.Pointer(cookie.Data))
+		if re.Valuators.Mask == nil || re.Valuators.MaskLen <= 0 || re.RawValues == nil {
+			return
+		}
+		maskBytes := unsafe.Slice(re.Valuators.Mask, int(re.Valuators.MaskLen))
+		maxAxis := int(re.Valuators.MaskLen) * 8
+		if maxAxis > 2 {
+			maxAxis = 2
+		}
+		var dx, dy float64
+		valIdx := 0
+		for axis := 0; axis < maxAxis; axis++ {
+			if (maskBytes[axis>>3] & (1 << uint(axis&7))) == 0 {
+				continue
+			}
+			val := *(*float64)(unsafe.Add(unsafe.Pointer(re.RawValues), uintptr(valIdx)*unsafe.Sizeof(float64(0))))
+			if axis == 0 {
+				dx = val
+			} else if axis == 1 {
+				dy = val
+			}
+			valIdx++
+		}
+		if dx == 0 && dy == 0 {
+			return
+		}
+		var target *Window
+		stateMu.RLock()
+		for _, win := range activeWindows {
+			if win.cursorMode == CursorDisabled && win.rawMouseMotion {
+				target = win
+				if win.focused {
+					break
+				}
+			}
+		}
+		stateMu.RUnlock()
+		if target != nil {
+			target.dispatchRelativeCursorDelta(dx, dy)
 		}
 	case x11ConfigureNotify:
 		ce := (*xConfigureEvent)(unsafe.Pointer(ev))

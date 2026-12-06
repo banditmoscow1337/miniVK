@@ -256,6 +256,26 @@ func platformSetCursorMode(w *Window, mode CursorMode) {
 	}
 }
 
+func platformRawMouseMotionSupported() bool {
+	switch activeLinuxBackend {
+	case linuxBackendX11:
+		return x11RawMouseMotionSupported()
+	case linuxBackendWayland:
+		return waylandRawMouseMotionSupported()
+	default:
+		return false
+	}
+}
+
+func platformSetRawMouseMotion(w *Window, enabled bool) {
+	switch activeLinuxBackend {
+	case linuxBackendX11:
+		x11SetRawMouseMotion(w, enabled)
+	case linuxBackendWayland:
+		waylandSetRawMouseMotion(w, enabled)
+	}
+}
+
 func platformGetCursorPos(w *Window) (float64, float64) {
 	switch activeLinuxBackend {
 	case linuxBackendX11:

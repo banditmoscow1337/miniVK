@@ -173,6 +173,12 @@ func (a *App) RequiredVulkanExtensions() []string {
 	return platformRequiredVulkanExtensions()
 }
 
+// RawMouseMotionSupported reports whether the active OS backend supports
+// unaccelerated raw mouse delta input when CursorDisabled is active.
+func (a *App) RawMouseMotionSupported() bool {
+	return platformRawMouseMotionSupported()
+}
+
 // NewWindow creates and opens a new native window configured by cfg.
 func (a *App) NewWindow(cfg Config) (*Window, error) {
 	if a == nil {

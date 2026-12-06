@@ -279,6 +279,9 @@ func LoadDevice(device uintptr) error {
 	if err = BindDevice(&VkCmdEndRenderPass, device, "vkCmdEndRenderPass"); err != nil {
 		return err
 	}
+	if err = BindDevice(&VkCmdClearAttachments, device, "vkCmdClearAttachments"); err != nil {
+		return err
+	}
 	if err = BindDevice(&VkCmdBindPipeline, device, "vkCmdBindPipeline"); err != nil {
 		return err
 	}

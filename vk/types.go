@@ -1,5 +1,7 @@
 package vk
 
+import "unsafe"
+
 const (
 	VK_SUCCESS                                       = 0
 	VK_NOT_READY                                     = 1
@@ -353,6 +355,28 @@ type VkClearDepthStencilValue struct {
 
 type VkClearValue struct {
 	Color VkClearColorValue
+}
+
+// NewClearDepthStencilValue encodes a depth/stencil clear value into the VkClearValue union.
+func NewClearDepthStencilValue(depth float32, stencil uint32) VkClearValue {
+	var v VkClearValue
+	*(*VkClearDepthStencilValue)(unsafe.Pointer(&v)) = VkClearDepthStencilValue{
+		Depth:   depth,
+		Stencil: stencil,
+	}
+	return v
+}
+
+type VkClearAttachment struct {
+	AspectMask      uint32
+	ColorAttachment uint32
+	ClearValue      VkClearValue
+}
+
+type VkClearRect struct {
+	Rect           VkRect2D
+	BaseArrayLayer uint32
+	LayerCount     uint32
 }
 
 type VkAttachmentDescription struct {

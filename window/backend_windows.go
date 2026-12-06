@@ -75,9 +75,12 @@ const (
 	swpShowWindow     = 0x0040
 	hwndTop           = 0
 
-	ridInput      = 0x10000003
-	rimTypeMouse  = 0
-	ridnevRemove  = 0x00000001
+	ridInput          = 0x10000003
+	rimTypeMouse      = 0
+	ridnevRemove      = 0x00000001
+	mouseMoveAbsolute = 0x0001
+	xbutton1          = 0x0001
+	xbutton2          = 0x0002
 
 	vkShift    = 0x10
 	vkControl  = 0x11
@@ -223,8 +226,9 @@ var (
 
 	winHInstance   uintptr
 	winClassAtom   uintptr
-	winClassName   = utf16Ptr("miniVK_Window_Class")
+	winClassName       = utf16Ptr("miniVK_Window_Class")
 	winWndProcCallback uintptr
+	winCursorHidden    bool
 )
 
 func utf16Ptr(s string) *uint16 {
@@ -262,6 +266,7 @@ func platformInit(_ AppConfig) error {
 }
 
 func platformTerminate() {
+	winSetCursorVisible(true)
 	_, _, _ = procClipCursor.Call(0)
 	if winClassAtom != 0 {
 		_, _, _ = procUnregisterClassW.Call(uintptr(unsafe.Pointer(winClassName)), winHInstance)
@@ -496,12 +501,55 @@ func platformWindowFocused(w *Window) bool {
 	return w.focused
 }
 
+func winSetCursorVisible(visible bool) {
+	if visible && winCursorHidden {
+		_, _, _ = procShowCursor.Call(1)
+		winCursorHidden = false
+	} else if !visible && !winCursorHidden {
+		_, _, _ = procShowCursor.Call(0)
+		winCursorHidden = true
+	}
+}
+
+func winSetRawInput(w *Window, enable bool) {
+	if enable && w != nil && w.platformHandle != 0 {
+		rid := rawInputDevice{
+			UsUsagePage: 0x01,
+			UsUsage:     0x02,
+			DwFlags:     0,
+			HwndTarget:  w.platformHandle,
+		}
+		_, _, _ = procRegisterRawInputDevices.Call(uintptr(unsafe.Pointer(&rid)), 1, unsafe.Sizeof(rid))
+		return
+	}
+	rid := rawInputDevice{
+		UsUsagePage: 0x01,
+		UsUsage:     0x02,
+		DwFlags:     ridnevRemove,
+		HwndTarget:  0,
+	}
+	_, _, _ = procRegisterRawInputDevices.Call(uintptr(unsafe.Pointer(&rid)), 1, unsafe.Sizeof(rid))
+}
+
+func winWarpCursorToCenter(w *Window) {
+	if w == nil || w.platformHandle == 0 {
+		return
+	}
+	var rc winRect
+	_, _, _ = procGetClientRect.Call(w.platformHandle, uintptr(unsafe.Pointer(&rc)))
+	pt := winPoint{X: (rc.Right - rc.Left) / 2, Y: (rc.Bottom - rc.Top) / 2}
+	_, _, _ = procClientToScreen.Call(w.platformHandle, uintptr(unsafe.Pointer(&pt)))
+	_, _, _ = procSetCursorPos.Call(uintptr(pt.X), uintptr(pt.Y))
+}
+
 func platformSetCursorMode(w *Window, mode CursorMode) {
 	if w == nil || w.platformHandle == 0 {
 		return
 	}
-	if mode == CursorDisabled {
-		_, _, _ = procShowCursor.Call(0)
+	w.hasLastRaw = false
+	switch mode {
+	case CursorDisabled:
+		winSetCursorVisible(false)
 		var rc winRect
 		_, _, _ = procGetClientRect.Call(w.platformHandle, uintptr(unsafe.Pointer(&rc)))
 		tl := winPoint{X: rc.Left, Y: rc.Top}
@@ -510,24 +558,37 @@ func platformSetCursorMode(w *Window, mode CursorMode) {
 		_, _, _ = procClientToScreen.Call(w.platformHandle, uintptr(unsafe.Pointer(&br)))
 		clip := winRect{Left: tl.X, Top: tl.Y, Right: br.X, Bottom: br.Y}
 		_, _, _ = procClipCursor.Call(uintptr(unsafe.Pointer(&clip)))
-
-		rid := rawInputDevice{
-			UsUsagePage: 0x01,
-			UsUsage:     0x02,
-			DwFlags:     0,
-			HwndTarget:  w.platformHandle,
+		if w.rawMouseMotion {
+			winSetRawInput(w, true)
+		} else {
+			winSetRawInput(w, false)
+			winWarpCursorToCenter(w)
 		}
-		_, _, _ = procRegisterRawInputDevices.Call(uintptr(unsafe.Pointer(&rid)), 1, unsafe.Sizeof(rid))
-	} else {
-		rid := rawInputDevice{
-			UsUsagePage: 0x01,
-			UsUsage:     0x02,
-			DwFlags:     ridnevRemove,
-			HwndTarget:  0,
-		}
-		_, _, _ = procRegisterRawInputDevices.Call(uintptr(unsafe.Pointer(&rid)), 1, unsafe.Sizeof(rid))
+	case CursorHidden:
+		winSetRawInput(w, false)
 		_, _, _ = procClipCursor.Call(0)
-		_, _, _ = procShowCursor.Call(1)
+		winSetCursorVisible(false)
+	default:
+		winSetRawInput(w, false)
+		_, _, _ = procClipCursor.Call(0)
+		winSetCursorVisible(true)
+	}
+}
+
+func platformRawMouseMotionSupported() bool {
+	return procRegisterRawInputDevices.Find() == nil && procGetRawInputData.Find() == nil
+}
+
+func platformSetRawMouseMotion(w *Window, enabled bool) {
+	if w == nil || w.platformHandle == 0 {
+		return
+	}
+	w.hasLastRaw = false
+	if w.cursorMode == CursorDisabled {
+		winSetRawInput(w, enabled)
+		if !enabled {
+			winWarpCursorToCenter(w)
+		}
 	}
 }
 
@@ -640,6 +701,40 @@ func translateWinKey(vk uintptr) Key {
 		return KeyLeftSuper
 	case 0x5C:
 		return KeyRightSuper
+	case 0x5D:
+		return KeyMenu
+	case 0x13:
+		return KeyPause
+	case 0x14:
+		return KeyCapsLock
+	case 0x2C:
+		return KeyPrintScreen
+	case 0x90:
+		return KeyNumLock
+	case 0x91:
+		return KeyScrollLock
+	case 0xBA:
+		return KeySemicolon
+	case 0xBB:
+		return KeyEqual
+	case 0xBC:
+		return KeyComma
+	case 0xBD:
+		return KeyMinus
+	case 0xBE:
+		return KeyPeriod
+	case 0xBF:
+		return KeySlash
+	case 0xC0:
+		return KeyGraveAccent
+	case 0xDB:
+		return KeyLeftBracket
+	case 0xDC:
+		return KeyBackslash
+	case 0xDD:
+		return KeyRightBracket
+	case 0xDE:
+		return KeyApostrophe
 	default:
 		return KeyUnknown
 	}
@@ -689,14 +784,25 @@ func winWndProc(hwnd, msg, wParam, lParam uintptr) uintptr {
 		w.dispatchChar(rune(wParam))
 		return 0
 	case wmMouseMove:
+		x := float64(int16(uint16(lParam & 0xFFFF)))
+		y := float64(int16(uint16((lParam >> 16) & 0xFFFF)))
 		if w.cursorMode != CursorDisabled {
-			x := float64(int16(uint16(lParam & 0xFFFF)))
-			y := float64(int16(uint16((lParam >> 16) & 0xFFFF)))
 			w.dispatchCursorPos(x, y)
+		} else if !w.rawMouseMotion {
+			var rc winRect
+			_, _, _ = procGetClientRect.Call(w.platformHandle, uintptr(unsafe.Pointer(&rc)))
+			cx := float64((rc.Right - rc.Left) / 2)
+			cy := float64((rc.Bottom - rc.Top) / 2)
+			dx := x - cx
+			dy := y - cy
+			if dx != 0 || dy != 0 {
+				w.dispatchRelativeCursorDelta(dx, dy)
+				winWarpCursorToCenter(w)
+			}
 		}
 		return 0
 	case wmInput:
-		if w.cursorMode == CursorDisabled {
+		if w.cursorMode == CursorDisabled && w.rawMouseMotion {
 			var raw rawInput
 			size := uint32(unsafe.Sizeof(raw))
 			ret, _, _ := procGetRawInputData.Call(
@@ -707,8 +813,21 @@ func winWndProc(hwnd, msg, wParam, lParam uintptr) uintptr {
 				unsafe.Sizeof(rawInputHeader{}),
 			)
 			if ret != ^uintptr(0) && raw.Header.DwType == rimTypeMouse {
-				dx := float64(raw.Mouse.LLastX)
-				dy := float64(raw.Mouse.LLastY)
+				var dx, dy float64
+				if (raw.Mouse.UsFlags & mouseMoveAbsolute) != 0 {
+					ax := float64(raw.Mouse.LLastX)
+					ay := float64(raw.Mouse.LLastY)
+					if w.hasLastRaw {
+						dx = ax - w.lastRawX
+						dy = ay - w.lastRawY
+					}
+					w.lastRawX = ax
+					w.lastRawY = ay
+					w.hasLastRaw = true
+				} else {
+					dx = float64(raw.Mouse.LLastX)
+					dy = float64(raw.Mouse.LLastY)
+				}
 				if dx != 0 || dy != 0 {
 					w.dispatchRelativeCursorDelta(dx, dy)
 				}
@@ -733,6 +852,22 @@ func winWndProc(hwnd, msg, wParam, lParam uintptr) uintptr {
 	case wmMButtonUp:
 		w.dispatchMouseButton(MouseMiddle, Release, winMods())
 		return 0
+	case wmXButtonDown:
+		switch (wParam >> 16) & 0xFFFF {
+		case xbutton1:
+			w.dispatchMouseButton(MouseButton4, Press, winMods())
+		case xbutton2:
+			w.dispatchMouseButton(MouseButton5, Press, winMods())
+		}
+		return 1
+	case wmXButtonUp:
+		switch (wParam >> 16) & 0xFFFF {
+		case xbutton1:
+			w.dispatchMouseButton(MouseButton4, Release, winMods())
+		case xbutton2:
+			w.dispatchMouseButton(MouseButton5, Release, winMods())
+		}
+		return 1
 	case wmMouseWheel:
 		delta := float64(int16(uint16((wParam>>16)&0xFFFF))) / 120.0
 		w.dispatchScroll(0, delta)

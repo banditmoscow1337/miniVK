@@ -57,6 +57,15 @@ const (
 	nsEventModifierFlagControl  = 1 << 18
 	nsEventModifierFlagOption   = 1 << 19
 	nsEventModifierFlagCommand  = 1 << 20
+
+	nxDeviceLControlKeyMask = 0x0001
+	nxDeviceLShiftKeyMask   = 0x0002
+	nxDeviceRShiftKeyMask   = 0x0004
+	nxDeviceLCmdKeyMask     = 0x0008
+	nxDeviceRCmdKeyMask     = 0x0010
+	nxDeviceLAltKeyMask     = 0x0020
+	nxDeviceRAltKeyMask     = 0x0040
+	nxDeviceRControlKeyMask = 0x2000
 )
 
 type cgPoint struct {
@@ -80,6 +89,7 @@ var (
 	quartzCoreLib uintptr
 	coreGraphLib  uintptr
 	foundationLib uintptr
+	ioKitLib      uintptr
 
 	objcGetClass          func(name *byte) uintptr
 	selRegisterName       func(name *byte) uintptr
@@ -122,6 +132,11 @@ var (
 	cfArrayGetValueAtIndex                 func(arr uintptr, idx int) uintptr
 	cfRelease                              func(cf uintptr)
 
+	nxOpenEventStatus           func() uint32
+	nxCloseEventStatus          func(handle uint32)
+	iohidGetAccelerationWithKey func(handle uint32, key uintptr, accel *float64) int32
+	iohidSetAccelerationWithKey func(handle uint32, key uintptr, accel float64) int32
+
 	nsApp                uintptr
 	nsDefaultRunLoopMode uintptr
 	savedDesktopMode     uintptr
@@ -143,6 +158,7 @@ var (
 	selFinishLaunching              uintptr
 	selAlloc                        uintptr
 	selInit                         uintptr
+	selRetain                       uintptr
 	selRelease                      uintptr
 	selInitWithContentRect          uintptr
 	selSetTitle                     uintptr
@@ -187,7 +203,11 @@ var (
 	// Keep Objective-C IMP callbacks alive
 	impReturnYes uintptr
 	impNoOpEvent uintptr
-	darwinPrevMods uintptr
+
+	nsHIDMouseAccelKey  uintptr
+	darwinAccelSaved    bool
+	darwinSavedAccel    float64
+	darwinAccelDisabled bool
 )
 
 func objcClass(name string) uintptr {
@@ -284,6 +304,7 @@ func platformInit(_ AppConfig) error {
 		return fmt.Errorf("load CoreGraphics: %w", err)
 	}
 	foundationLib, _ = dynlib.Open("/System/Library/Frameworks/Foundation.framework/Foundation")
+	ioKitLib, _ = dynlib.Open("/System/Library/Frameworks/IOKit.framework/IOKit")
 
 	if err = dynlib.BindSymbol(&objcGetClass, objcLib, "objc_getClass"); err != nil {
 		return err
@@ -333,6 +354,12 @@ func platformInit(_ AppConfig) error {
 	_ = dynlib.BindSymbol(&cfArrayGetCount, coreGraphLib, "CFArrayGetCount")
 	_ = dynlib.BindSymbol(&cfArrayGetValueAtIndex, coreGraphLib, "CFArrayGetValueAtIndex")
 	_ = dynlib.BindSymbol(&cfRelease, coreGraphLib, "CFRelease")
+	if ioKitLib != 0 {
+		_ = dynlib.BindSymbol(&nxOpenEventStatus, ioKitLib, "NXOpenEventStatus")
+		_ = dynlib.BindSymbol(&nxCloseEventStatus, ioKitLib, "NXCloseEventStatus")
+		_ = dynlib.BindSymbol(&iohidGetAccelerationWithKey, ioKitLib, "IOHIDGetAccelerationWithKey")
+		_ = dynlib.BindSymbol(&iohidSetAccelerationWithKey, ioKitLib, "IOHIDSetAccelerationWithKey")
+	}
 
 	clsNSApplication = objcClass("NSApplication")
 	clsNSWindow = objcClass("NSWindow")
@@ -349,6 +376,7 @@ func platformInit(_ AppConfig) error {
 	selFinishLaunching = objcSel("finishLaunching")
 	selAlloc = objcSel("alloc")
 	selInit = objcSel("init")
+	selRetain = objcSel("retain")
 	selRelease = objcSel("release")
 	selInitWithContentRect = objcSel("initWithContentRect:styleMask:backing:defer:")
 	selSetTitle = objcSel("setTitle:")
@@ -393,6 +421,12 @@ func platformInit(_ AppConfig) error {
 	registerCustomCocoaClasses()
 
 	nsDefaultRunLoopMode = nsString("kCFRunLoopDefaultMode")
+	if nsHIDMouseAccelKey == 0 {
+		nsHIDMouseAccelKey = nsString("HIDMouseAcceleration")
+		if nsHIDMouseAccelKey != 0 && selRetain != 0 {
+			msgSend0(nsHIDMouseAccelKey, selRetain)
+		}
+	}
 	nsApp = msgSend0(clsNSApplication, selSharedApplication)
 	if nsApp != 0 {
 		msgSend1(nsApp, selSetActivationPolicy, nsApplicationActivationPolicyRegular)
@@ -415,7 +449,47 @@ func restoreDesktopDisplayMode() {
 	}
 }
 
+func darwinSetMouseAccelerationDisabled(disabled bool) {
+	if nxOpenEventStatus == nil || nxCloseEventStatus == nil || iohidSetAccelerationWithKey == nil || nsHIDMouseAccelKey == 0 {
+		return
+	}
+	if disabled {
+		if darwinAccelDisabled {
+			return
+		}
+		h := nxOpenEventStatus()
+		if h == 0 {
+			return
+		}
+		defer nxCloseEventStatus(h)
+		if iohidGetAccelerationWithKey != nil {
+			var cur float64
+			if iohidGetAccelerationWithKey(h, nsHIDMouseAccelKey, &cur) == 0 {
+				darwinSavedAccel = cur
+				darwinAccelSaved = true
+			}
+		}
+		if iohidSetAccelerationWithKey(h, nsHIDMouseAccelKey, -1.0) == 0 {
+			darwinAccelDisabled = true
+		}
+		return
+	}
+	if !darwinAccelDisabled {
+		return
+	}
+	h := nxOpenEventStatus()
+	if h != 0 {
+		if darwinAccelSaved {
+			iohidSetAccelerationWithKey(h, nsHIDMouseAccelKey, darwinSavedAccel)
+		}
+		nxCloseEventStatus(h)
+	}
+	darwinAccelDisabled = false
+	darwinAccelSaved = false
+}
+
 func platformTerminate() {
+	darwinSetMouseAccelerationDisabled(false)
 	restoreDesktopDisplayMode()
 	if cgAssociateMouseAndMouseCursorPosition != nil {
 		cgAssociateMouseAndMouseCursorPosition(1)
@@ -719,6 +793,9 @@ func platformCreateWindow(w *Window, width, height int, title string, monitor ui
 
 func platformDestroyWindow(w *Window) {
 	if w != nil && w.platformHandle != 0 {
+		if w.cursorMode == CursorDisabled {
+			darwinSetMouseAccelerationDisabled(false)
+		}
 		if w.monitor != 0 {
 			restoreDesktopDisplayMode()
 		}
@@ -770,6 +847,9 @@ func platformPollEvents() {
 		}
 		if keyFlag != w.platformExtra {
 			w.platformExtra = keyFlag
+			if w.cursorMode == CursorDisabled {
+				darwinSetMouseAccelerationDisabled(isKey && w.rawMouseMotion)
+			}
 			w.dispatchFocus(isKey)
 		}
 	}
@@ -836,16 +916,40 @@ func platformWindowFocused(w *Window) bool {
 }
 
 func platformSetCursorMode(w *Window, mode CursorMode) {
-	if cgMainDisplayID == nil {
+	if w == nil || w.platformHandle == 0 || cgMainDisplayID == nil {
 		return
 	}
 	disp := cgMainDisplayID()
-	if mode == CursorDisabled {
+	switch mode {
+	case CursorDisabled:
 		cgAssociateMouseAndMouseCursorPosition(0)
 		cgDisplayHideCursor(disp)
-	} else {
+		if w != nil && w.rawMouseMotion && w.focused {
+			darwinSetMouseAccelerationDisabled(true)
+		}
+	case CursorHidden:
+		darwinSetMouseAccelerationDisabled(false)
+		cgAssociateMouseAndMouseCursorPosition(1)
+		cgDisplayHideCursor(disp)
+	default:
+		darwinSetMouseAccelerationDisabled(false)
 		cgAssociateMouseAndMouseCursorPosition(1)
 		cgDisplayShowCursor(disp)
+	}
+}
+
+func platformRawMouseMotionSupported() bool {
+	return nxOpenEventStatus != nil && nxCloseEventStatus != nil && iohidSetAccelerationWithKey != nil && nsHIDMouseAccelKey != 0
+}
+
+func platformSetRawMouseMotion(w *Window, enabled bool) {
+	if w == nil || w.platformHandle == 0 {
+		return
+	}
+	if w.cursorMode == CursorDisabled && w.focused {
+		darwinSetMouseAccelerationDisabled(enabled)
+	} else if !enabled {
+		darwinSetMouseAccelerationDisabled(false)
 	}
 }
 
@@ -985,6 +1089,73 @@ func translateMacKey(keyCode uint16) Key {
 	return KeyUnknown
 }
 
+func translateMacMouseButton(buttonNumber int) (MouseButton, bool) {
+	switch buttonNumber {
+	case 0:
+		return MouseLeft, true
+	case 1:
+		return MouseRight, true
+	case 2:
+		return MouseMiddle, true
+	case 3:
+		return MouseButton4, true
+	case 4:
+		return MouseButton5, true
+	default:
+		return 0, false
+	}
+}
+
+func macModifierPressed(key Key, rawFlags uintptr) bool {
+	hasDevBits := (rawFlags & 0xFFFF) != 0
+	switch key {
+	case KeyLeftShift:
+		if hasDevBits {
+			return (rawFlags & nxDeviceLShiftKeyMask) != 0
+		}
+		return (rawFlags & nsEventModifierFlagShift) != 0
+	case KeyRightShift:
+		if hasDevBits {
+			return (rawFlags & nxDeviceRShiftKeyMask) != 0
+		}
+		return (rawFlags & nsEventModifierFlagShift) != 0
+	case KeyLeftControl:
+		if hasDevBits {
+			return (rawFlags & nxDeviceLControlKeyMask) != 0
+		}
+		return (rawFlags & nsEventModifierFlagControl) != 0
+	case KeyRightControl:
+		if hasDevBits {
+			return (rawFlags & nxDeviceRControlKeyMask) != 0
+		}
+		return (rawFlags & nsEventModifierFlagControl) != 0
+	case KeyLeftAlt:
+		if hasDevBits {
+			return (rawFlags & nxDeviceLAltKeyMask) != 0
+		}
+		return (rawFlags & nsEventModifierFlagOption) != 0
+	case KeyRightAlt:
+		if hasDevBits {
+			return (rawFlags & nxDeviceRAltKeyMask) != 0
+		}
+		return (rawFlags & nsEventModifierFlagOption) != 0
+	case KeyLeftSuper:
+		if hasDevBits {
+			return (rawFlags & nxDeviceLCmdKeyMask) != 0
+		}
+		return (rawFlags & nsEventModifierFlagCommand) != 0
+	case KeyRightSuper:
+		if hasDevBits {
+			return (rawFlags & nxDeviceRCmdKeyMask) != 0
+		}
+		return (rawFlags & nsEventModifierFlagCommand) != 0
+	case KeyCapsLock:
+		return (rawFlags & nsEventModifierFlagCapsLock) != 0
+	default:
+		return false
+	}
+}
+
 func handleCocoaEvent(ev uintptr) uintptr {
 	if ev == 0 {
 		return 0
@@ -1027,10 +1198,9 @@ func handleCocoaEvent(ev uintptr) uintptr {
 		key := translateMacKey(kc)
 		if key != KeyUnknown {
 			action := Release
-			if rawFlags > darwinPrevMods {
+			if macModifierPressed(key, rawFlags) {
 				action = Press
 			}
-			darwinPrevMods = rawFlags
 			w.dispatchKey(key, int(kc), action, mods)
 		}
 	case nsEventTypeMouseMoved, nsEventTypeLeftMouseDragged, nsEventTypeRightMouseDragged, nsEventTypeOtherMouseDragged:
@@ -1053,9 +1223,13 @@ func handleCocoaEvent(ev uintptr) uintptr {
 	case nsEventTypeRightMouseUp:
 		w.dispatchMouseButton(MouseRight, Release, mods)
 	case nsEventTypeOtherMouseDown:
-		w.dispatchMouseButton(MouseMiddle, Press, mods)
+		if btn, ok := translateMacMouseButton(int(msgSend0(ev, selButtonNumber))); ok {
+			w.dispatchMouseButton(btn, Press, mods)
+		}
 	case nsEventTypeOtherMouseUp:
-		w.dispatchMouseButton(MouseMiddle, Release, mods)
+		if btn, ok := translateMacMouseButton(int(msgSend0(ev, selButtonNumber))); ok {
+			w.dispatchMouseButton(btn, Release, mods)
+		}
 	case nsEventTypeScrollWheel:
 		dx := msgSendFloat(ev, selScrollingDeltaX)
 		dy := msgSendFloat(ev, selScrollingDeltaY)

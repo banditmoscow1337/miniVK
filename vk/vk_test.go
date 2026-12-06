@@ -3,6 +3,7 @@ package vk
 import (
 	"encoding/binary"
 	"testing"
+	"unsafe"
 )
 
 type stubSurfaceProvider struct {
@@ -43,5 +44,26 @@ func TestCreateSurfaceErrors(t *testing.T) {
 	}
 	if _, err := CreateSurface(0, stubSurfaceProvider{backend: ""}, 0); err == nil {
 		t.Fatalf("expected error for headless/empty surface backend")
+	}
+}
+
+func TestClearAttachmentStructsABI(t *testing.T) {
+	if got := unsafe.Sizeof(VkClearAttachment{}); got != 24 {
+		t.Fatalf("sizeof(VkClearAttachment) = %d, want 24", got)
+	}
+	if got := unsafe.Offsetof(VkClearAttachment{}.ClearValue); got != 8 {
+		t.Fatalf("offsetof(VkClearAttachment.ClearValue) = %d, want 8", got)
+	}
+	if got := unsafe.Sizeof(VkClearRect{}); got != 24 {
+		t.Fatalf("sizeof(VkClearRect) = %d, want 24", got)
+	}
+	if got := unsafe.Offsetof(VkClearRect{}.BaseArrayLayer); got != 16 {
+		t.Fatalf("offsetof(VkClearRect.BaseArrayLayer) = %d, want 16", got)
+	}
+
+	cv := NewClearDepthStencilValue(1.0, 0x5A)
+	ds := *(*VkClearDepthStencilValue)(unsafe.Pointer(&cv))
+	if ds.Depth != 1.0 || ds.Stencil != 0x5A {
+		t.Fatalf("NewClearDepthStencilValue round-trip = %+v, want {Depth:1 Stencil:0x5A}", ds)
 	}
 }

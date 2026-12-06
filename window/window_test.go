@@ -192,3 +192,58 @@ func TestWindowLifecycleAndCallbacks(t *testing.T) {
 	app.PollEvents()
 	app.WaitEventsTimeout(2 * time.Millisecond)
 }
+
+func TestRawMouseDeltaAndFPSKeys(t *testing.T) {
+	if KeyLeftShift != 340 || KeyLeftControl != 341 || KeyLeftAlt != 342 {
+		t.Fatalf("unexpected modifier key codes: shift=%d ctrl=%d alt=%d", KeyLeftShift, KeyLeftControl, KeyLeftAlt)
+	}
+	if Key0 != 48 || Key9 != 57 || KeyC != 67 || KeyG != 71 || KeyV != 86 {
+		t.Fatalf("unexpected FPS key codes")
+	}
+	if Mouse4 != MouseButton4 || Mouse5 != MouseButton5 {
+		t.Fatalf("side mouse aliases mismatch: Mouse4=%d Mouse5=%d", Mouse4, Mouse5)
+	}
+	if Mouse4 != 3 || Mouse5 != 4 {
+		t.Fatalf("unexpected side mouse buttons: Mouse4=%d Mouse5=%d", Mouse4, Mouse5)
+	}
+
+	win := &Window{
+		width:    640,
+		height:   480,
+		focused:  true,
+		keyState: make(map[Key]Action),
+	}
+
+	var cbDX, cbDY float64
+	win.OnRawMouseDelta(func(_ *Window, dx, dy float64) {
+		cbDX += dx
+		cbDY += dy
+	})
+
+	win.SetCursorMode(CursorDisabled)
+	win.SetRawMouseMotion(true)
+	if !win.RawMouseMotion() {
+		t.Fatalf("expected RawMouseMotion() == true")
+	}
+
+	win.dispatchRelativeCursorDelta(12.5, -3.25)
+	win.dispatchRelativeCursorDelta(-2.5, 1.25)
+
+	if math.Abs(cbDX-10.0) > 1e-6 || math.Abs(cbDY-(-2.0)) > 1e-6 {
+		t.Fatalf("OnRawMouseDelta accumulated (%f, %f), want (10, -2)", cbDX, cbDY)
+	}
+	dx, dy := win.ConsumeRawMouseDelta()
+	if math.Abs(dx-10.0) > 1e-6 || math.Abs(dy-(-2.0)) > 1e-6 {
+		t.Fatalf("ConsumeRawMouseDelta = (%f, %f), want (10, -2)", dx, dy)
+	}
+	if dx2, dy2 := win.ConsumeRawMouseDelta(); dx2 != 0 || dy2 != 0 {
+		t.Fatalf("expected zeroed accumulator after consume, got (%f, %f)", dx2, dy2)
+	}
+
+	// Switching cursor mode clears pending deltas.
+	win.dispatchRelativeCursorDelta(5, 6)
+	win.SetCursorMode(CursorNormal)
+	if dx3, dy3 := win.ConsumeRawMouseDelta(); dx3 != 0 || dy3 != 0 {
+		t.Fatalf("expected zeroed accumulator after SetCursorMode, got (%f, %f)", dx3, dy3)
+	}
+}

@@ -72,3 +72,37 @@ func TestDarwinKeyAndModifierTranslation(t *testing.T) {
 		t.Fatalf("cocoaMods(0x%X) = 0x%X, want 0x%X", flags, mods, wantMods)
 	}
 }
+
+func TestDarwinSideMouseButtonsAndModifierState(t *testing.T) {
+	btnCases := []struct {
+		num  int
+		want MouseButton
+		ok   bool
+	}{
+		{0, MouseLeft, true},
+		{1, MouseRight, true},
+		{2, MouseMiddle, true},
+		{3, Mouse4, true},
+		{4, Mouse5, true},
+		{5, 0, false},
+	}
+	for _, tc := range btnCases {
+		got, ok := translateMacMouseButton(tc.num)
+		if ok != tc.ok || got != tc.want {
+			t.Errorf("translateMacMouseButton(%d) = (%v, %v), want (%v, %v)", tc.num, got, ok, tc.want, tc.ok)
+		}
+	}
+
+	// Simultaneous Shift + Control held, then Shift released while Control stays held.
+	both := uintptr(nsEventModifierFlagShift | nsEventModifierFlagControl | nxDeviceLShiftKeyMask | nxDeviceLControlKeyMask)
+	if !macModifierPressed(KeyLeftShift, both) || !macModifierPressed(KeyLeftControl, both) {
+		t.Fatalf("expected both LeftShift and LeftControl pressed")
+	}
+	if macModifierPressed(KeyLeftAlt, both) {
+		t.Fatalf("expected LeftAlt not pressed")
+	}
+	ctrlOnly := uintptr(nsEventModifierFlagControl | nxDeviceLControlKeyMask)
+	if macModifierPressed(KeyLeftShift, ctrlOnly) || !macModifierPressed(KeyLeftControl, ctrlOnly) {
+		t.Fatalf("expected LeftShift released and LeftControl still pressed")
+	}
+}
