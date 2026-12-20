@@ -1,5 +1,7 @@
 package vk
 
+import "fmt"
+
 // Vulkan 1.0 core ABI. Keep the complete limits/sparse structs: Vulkan writes
 // their entire storage when querying VkPhysicalDeviceProperties.
 // https://docs.vulkan.org/refpages/latest/refpages/source/VkPhysicalDeviceLimits.html
@@ -140,3 +142,16 @@ const (
 	VK_QUERY_RESULT_64_BIT = 1
 	VK_QUERY_RESULT_WITH_AVAILABILITY_BIT = 4
 )
+
+// FindMemoryType returns the first memory type index matching typeBits and required property flags.
+func FindMemoryType(memProps *VkPhysicalDeviceMemoryProperties, typeBits, properties uint32) (uint32, error) {
+	if memProps == nil {
+		return 0, fmt.Errorf("vk: nil memory properties")
+	}
+	for i := uint32(0); i < memProps.MemoryTypeCount && i < uint32(len(memProps.MemoryTypes)); i++ {
+		if (typeBits&(1<<i)) != 0 && (memProps.MemoryTypes[i].PropertyFlags&properties) == properties {
+			return i, nil
+		}
+	}
+	return 0, fmt.Errorf("vk: no suitable memory type (bits=0x%x props=0x%x)", typeBits, properties)
+}

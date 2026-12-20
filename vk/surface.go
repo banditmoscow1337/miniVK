@@ -6,6 +6,7 @@ const (
 	VK_STRUCTURE_TYPE_XLIB_SURFACE_CREATE_INFO_KHR    = 1000004000
 	VK_STRUCTURE_TYPE_XCB_SURFACE_CREATE_INFO_KHR     = 1000005000
 	VK_STRUCTURE_TYPE_WAYLAND_SURFACE_CREATE_INFO_KHR = 1000006000
+	VK_STRUCTURE_TYPE_ANDROID_SURFACE_CREATE_INFO_KHR = 1000008000
 	VK_STRUCTURE_TYPE_WIN32_SURFACE_CREATE_INFO_KHR   = 1000009000
 	VK_STRUCTURE_TYPE_MACOS_SURFACE_CREATE_INFO_MVK   = 1000123000
 	VK_STRUCTURE_TYPE_METAL_SURFACE_CREATE_INFO_EXT   = 1000217000
@@ -57,6 +58,13 @@ type VkWaylandSurfaceCreateInfoKHR struct {
 	Surface uintptr
 }
 
+type VkAndroidSurfaceCreateInfoKHR struct {
+	SType  uint32
+	PNext  uintptr
+	Flags  uint32
+	Window uintptr
+}
+
 var (
 	VkCreateWin32SurfaceKHR   func(instance uintptr, pCreateInfo *VkWin32SurfaceCreateInfoKHR, pAllocator uintptr, pSurface *uint64) int32
 	VkCreateMetalSurfaceEXT   func(instance uintptr, pCreateInfo *VkMetalSurfaceCreateInfoEXT, pAllocator uintptr, pSurface *uint64) int32
@@ -64,6 +72,7 @@ var (
 	VkCreateXlibSurfaceKHR    func(instance uintptr, pCreateInfo *VkXlibSurfaceCreateInfoKHR, pAllocator uintptr, pSurface *uint64) int32
 	VkCreateXcbSurfaceKHR     func(instance uintptr, pCreateInfo *VkXcbSurfaceCreateInfoKHR, pAllocator uintptr, pSurface *uint64) int32
 	VkCreateWaylandSurfaceKHR func(instance uintptr, pCreateInfo *VkWaylandSurfaceCreateInfoKHR, pAllocator uintptr, pSurface *uint64) int32
+	VkCreateAndroidSurfaceKHR func(instance uintptr, pCreateInfo *VkAndroidSurfaceCreateInfoKHR, pAllocator uintptr, pSurface *uint64) int32
 )
 
 
@@ -142,6 +151,18 @@ func CreateSurface(instance uintptr, provider SurfaceProvider, allocator uintptr
 		}
 		if res := VkCreateWaylandSurfaceKHR(instance, &info, allocator, &surface); res != VK_SUCCESS {
 			return 0, fmt.Errorf("vkCreateWaylandSurfaceKHR failed with VkResult %d", res)
+		}
+		return surface, nil
+	case "android":
+		if err := BindInstance(&VkCreateAndroidSurfaceKHR, instance, "vkCreateAndroidSurfaceKHR"); err != nil {
+			return 0, err
+		}
+		info := VkAndroidSurfaceCreateInfoKHR{
+			SType:  VK_STRUCTURE_TYPE_ANDROID_SURFACE_CREATE_INFO_KHR,
+			Window: handle,
+		}
+		if res := VkCreateAndroidSurfaceKHR(instance, &info, allocator, &surface); res != VK_SUCCESS {
+			return 0, fmt.Errorf("vkCreateAndroidSurfaceKHR failed with VkResult %d", res)
 		}
 		return surface, nil
 	default:

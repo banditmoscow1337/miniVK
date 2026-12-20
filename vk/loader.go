@@ -32,6 +32,8 @@ func Init() error {
 		names = []string{"libvulkan.1.dylib", "libvulkan.dylib", "libMoltenVK.dylib"}
 	case "linux":
 		names = []string{"libvulkan.so.1", "libvulkan.so"}
+	case "android":
+		names = []string{"libvulkan.so"}
 	default:
 		return fmt.Errorf("vk: unsupported OS %s", runtime.GOOS)
 	}

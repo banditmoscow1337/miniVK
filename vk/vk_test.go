@@ -67,3 +67,29 @@ func TestClearAttachmentStructsABI(t *testing.T) {
 		t.Fatalf("NewClearDepthStencilValue round-trip = %+v, want {Depth:1 Stencil:0x5A}", ds)
 	}
 }
+
+func TestFindMemoryType(t *testing.T) {
+	if _, err := FindMemoryType(nil, 1, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT); err == nil {
+		t.Fatalf("expected error for nil memory properties")
+	}
+	props := VkPhysicalDeviceMemoryProperties{
+		MemoryTypeCount: 3,
+	}
+	props.MemoryTypes[0].PropertyFlags = VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT
+	props.MemoryTypes[1].PropertyFlags = VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT
+	props.MemoryTypes[2].PropertyFlags = VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT
+
+	idx, err := FindMemoryType(&props, 0b111, VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT|VK_MEMORY_PROPERTY_HOST_COHERENT_BIT)
+	if err != nil || idx != 2 {
+		t.Fatalf("FindMemoryType() = (%d, %v), want (2, nil)", idx, err)
+	}
+	if _, err := FindMemoryType(&props, 0b010, VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT|VK_MEMORY_PROPERTY_HOST_COHERENT_BIT); err == nil {
+		t.Fatalf("expected error when no matching bit is set")
+	}
+}
+
+func TestAndroidSurfaceStructABI(t *testing.T) {
+	if got := unsafe.Offsetof(VkAndroidSurfaceCreateInfoKHR{}.Window); got != 24 {
+		t.Fatalf("offsetof(VkAndroidSurfaceCreateInfoKHR.Window) = %d, want 24", got)
+	}
+}

@@ -1,6 +1,7 @@
 package vk
 
 import (
+	"encoding/binary"
 	"fmt"
 	"os"
 	"runtime"
@@ -9,20 +10,22 @@ import (
 
 // CreateShaderModule validates raw SPIR-V bytecode and creates a VkShaderModule.
 func CreateShaderModule(device uintptr, spirv []byte) (uint64, error) {
-	if len(spirv) < 20 || len(spirv)%4 != 0 || *(*uint32)(unsafe.Pointer(&spirv[0])) != 0x07230203 {
+	if len(spirv) < 20 || len(spirv)%4 != 0 || binary.LittleEndian.Uint32(spirv[0:4]) != 0x07230203 {
 		return 0, fmt.Errorf("vk: invalid SPIR-V module")
 	}
 	if VkCreateShaderModule == nil {
 		return 0, fmt.Errorf("vk: VkCreateShaderModule not loaded")
 	}
+	words := make([]uint32, len(spirv)/4)
+	copy(unsafe.Slice((*byte)(unsafe.Pointer(&words[0])), len(spirv)), spirv)
 	createInfo := VkShaderModuleCreateInfo{
 		SType:    VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO,
 		CodeSize: uint64(len(spirv)),
-		PCode:    (*uint32)(unsafe.Pointer(&spirv[0])),
+		PCode:    &words[0],
 	}
 	var shaderModule uint64
 	res := VkCreateShaderModule(device, &createInfo, 0, &shaderModule)
-	runtime.KeepAlive(spirv)
+	runtime.KeepAlive(words)
 	if res != VK_SUCCESS {
 		return 0, fmt.Errorf("vkCreateShaderModule failed with VkResult %d", res)
 	}
